@@ -112,7 +112,8 @@ the repo root): `packages/core/src/services/aws-sso-oidc.service.ts`,
     `Logout` call; it still clears `access_token_expiration` and stops the integration's active
     sessions. Any error of the `Logout` call is ignored: the token is deleted locally anyway, and
     a network error must not keep a token or block a delete. Delete of an offline integration
-    works the same way.
+    works the same way. Logout also stops the active chained sessions below the integration's SSO
+    sessions, at each depth (owner decision 2026-12-01).
   - **F45-D4 Portal change while logged in.** An edit that changes `portal_url` or
     `portal_region` deletes the token, clears `access_token_expiration` and bumps the
     integration's login generation (a login in flight then saves nothing and fails with

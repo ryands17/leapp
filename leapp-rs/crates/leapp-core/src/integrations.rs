@@ -93,7 +93,11 @@ impl Leapp {
     ///    and `access_token_expiration` is cleared.
     /// 2. If the token was valid, sends `Logout` with it. Each error of this call is ignored:
     ///    the token is gone locally in all cases. With no valid token, no call.
-    /// 3. Stops each `Active` SSO Role session of the integration.
+    /// 3. Stops each `Active` SSO Role session of the integration, and each `Active` chained
+    ///    session below one of them, at each depth (owner decision 2026-12-01). The chained
+    ///    sessions stop before their parents. A stop does not look at the parent, so the order
+    ///    cannot make a stop fail. Sessions of other integrations and chains below other
+    ///    sessions do not stop.
     ///
     /// This function does blocking file and keychain I/O. Call it from a task that may block.
     ///
@@ -121,14 +125,18 @@ impl Leapp {
 
         let active: Vec<_> = {
             let state = self.state.lock().unwrap();
-            state
-                .ws
-                .sessions_of(id)
+            let ws = &state.ws;
+            ws.sessions_of(id)
                 .into_iter()
+                .flat_map(|sso| {
+                    // The chained sessions first, the deepest first, then the SSO session.
+                    let mut tree = ws.descendants(sso);
+                    tree.reverse();
+                    tree.push(sso);
+                    tree
+                })
                 .filter(|s| {
-                    state
-                        .ws
-                        .session(*s)
+                    ws.session(*s)
                         .is_some_and(|s| s.status == SessionStatus::Active)
                 })
                 .collect()

@@ -281,17 +281,38 @@ fn the_delete_count_has_the_chained_sessions() {
     assert!(h.leapp.workspace().sessions.is_empty());
 }
 
+/// The logout also stops the chained session below the SSO session (owner decision 2026-12-01).
 #[test]
 fn log_out_stops_its_sessions() {
     let mut h = AppHarness::new();
     let id = synced_my_org(&mut h);
     let sid = sso_session(&h.rt.state, "111111111111", "Admin");
+    let cid = h
+        .leapp
+        .create_iam_role_chained(NewIamRoleChained {
+            name: "deploy".into(),
+            parent_session_id: sid,
+            role_arn: "arn:aws:iam::111111111111:role/deploy".into(),
+            role_session_name: None,
+            external_id: None,
+            profile_name: "deploy".into(),
+            region: "eu-west-1".into(),
+        })
+        .unwrap();
+    h.bridge.send(Msg::Refreshed);
     let status = format!("status-{sid}");
+    let chained_status = format!("status-{cid}");
+    h.settle_with(|h| h.has(&chained_status));
     h.tap(&status);
     h.settle_with(|h| h.text_of(&status).as_deref() == Some("active"));
+    h.tap(&chained_status);
+    h.settle_with(|h| h.text_of(&chained_status).as_deref() == Some("active"));
 
     h.tap_integration_menu_item(id, "Log out");
-    h.settle_with(|h| h.text_of(&status).as_deref() == Some("inactive"));
+    h.settle_with(|h| {
+        h.text_of(&status).as_deref() == Some("inactive")
+            && h.text_of(&chained_status).as_deref() == Some("inactive")
+    });
 
     assert_eq!(h.text_of(&dot(id)).as_deref(), Some("offline"));
     assert_eq!(h.fake.count("Logout"), 1);

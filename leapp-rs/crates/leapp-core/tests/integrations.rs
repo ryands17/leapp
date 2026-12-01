@@ -119,6 +119,61 @@ async fn logout_calls_aws_deletes_the_token_and_stops_sessions() {
     assert_eq!(status(&h, dev), SessionStatus::Active);
 }
 
+/// Adds the chained session `name` on `profile` with the parent `parent`.
+fn chained(h: &Harness, name: &str, parent: SessionId, profile: &str) -> SessionId {
+    h.leapp
+        .create_iam_role_chained(NewIamRoleChained {
+            name: name.into(),
+            parent_session_id: parent,
+            role_arn: "arn:aws:iam::123456789012:role/deploy".into(),
+            role_session_name: None,
+            external_id: None,
+            profile_name: profile.into(),
+            region: "eu-west-1".into(),
+        })
+        .unwrap()
+}
+
+/// Owner decision 2026-12-01: the logout also stops the chained sessions below the SSO
+/// sessions of the integration, at each depth. A chain below an IAM User does not stop.
+#[tokio::test]
+async fn logout_stops_the_chained_sessions_below_its_sessions() {
+    let (h, _clock, id) = synced().await;
+    let admin = sso_session(&h, id, "111111111111", "Admin");
+    let child = chained(&h, "child", admin, "child");
+    let grandchild = chained(&h, "grandchild", child, "grandchild");
+    let dev = h.leapp.create_iam_user(h.iam_user("dev", "dev")).unwrap();
+    let dev_child = chained(&h, "dev-child", dev, "dev-child");
+    for s in [admin, child, grandchild, dev, dev_child] {
+        h.leapp.start(s).await.unwrap();
+    }
+    let text = h.credentials_text().unwrap();
+    for section in [
+        "[default]",
+        "[child]",
+        "[grandchild]",
+        "[dev]",
+        "[dev-child]",
+    ] {
+        assert!(text.contains(section), "{section} missing: {text}");
+    }
+
+    h.leapp.logout(id).await.unwrap();
+
+    for s in [admin, child, grandchild] {
+        assert_eq!(status(&h, s), SessionStatus::Inactive, "session {s}");
+    }
+    assert_eq!(status(&h, dev), SessionStatus::Active);
+    assert_eq!(status(&h, dev_child), SessionStatus::Active);
+    let text = h.credentials_text().unwrap();
+    for section in ["[default]", "[child]", "[grandchild]"] {
+        assert!(!text.contains(section), "{section} still there: {text}");
+    }
+    for section in ["[dev]", "[dev-child]"] {
+        assert!(text.contains(section), "{section} missing: {text}");
+    }
+}
+
 #[tokio::test]
 async fn logout_while_offline_makes_no_call() {
     let (h, _clock) = Harness::with_manual_clock().await;
