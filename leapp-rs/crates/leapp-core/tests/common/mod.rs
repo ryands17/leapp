@@ -21,6 +21,8 @@ pub enum DeviceAnswer {
     Wait,
     /// Returns at once: the user cancelled.
     Cancel,
+    /// Waits until the test calls `ScriptedPrompter::cancel`, then returns: the user cancelled.
+    CancelLater,
 }
 
 #[derive(Default)]
@@ -33,6 +35,8 @@ pub struct ScriptedPrompter {
     device_codes: Mutex<Vec<DeviceCode>>,
     /// Number of device-code questions that ended (returned or dropped).
     device_closed: Arc<AtomicUsize>,
+    /// Ends a `DeviceAnswer::CancelLater` question.
+    cancel: tokio::sync::Notify,
 }
 
 impl ScriptedPrompter {
@@ -68,6 +72,12 @@ impl ScriptedPrompter {
     /// Number of device-code questions that ended: by a cancel, or because core dropped them.
     pub fn device_closed(&self) -> usize {
         self.device_closed.load(Ordering::SeqCst)
+    }
+
+    /// The user cancels the `DeviceAnswer::CancelLater` question. If no question waits yet,
+    /// the next one returns at once.
+    pub fn cancel(&self) {
+        self.cancel.notify_one();
     }
 }
 
@@ -107,22 +117,57 @@ impl Prompter for ScriptedPrompter {
         match answer {
             DeviceAnswer::Cancel => {}
             DeviceAnswer::Wait => std::future::pending::<()>().await,
+            DeviceAnswer::CancelLater => self.cancel.notified().await,
         }
     }
 }
 
 /// A `Sleeper` that does not wait. It records each wait and, with a `ManualClock`, moves the
-/// clock by the wait.
-#[derive(Default)]
+/// clock by the wait. After `hold`, each wait stays until `release`.
 pub struct RecordingSleeper {
     slept: Mutex<Vec<Duration>>,
     clock: Option<Arc<ManualClock>>,
+    /// `true` while the waits are held.
+    held: tokio::sync::watch::Sender<bool>,
+    /// Number of waits that are held now.
+    waiting: AtomicUsize,
 }
 
 impl RecordingSleeper {
+    fn new(clock: Option<Arc<ManualClock>>) -> RecordingSleeper {
+        RecordingSleeper {
+            slept: Mutex::new(Vec::new()),
+            clock,
+            held: tokio::sync::watch::Sender::new(false),
+            waiting: AtomicUsize::new(0),
+        }
+    }
+
     /// The waits so far, oldest first.
     pub fn slept(&self) -> Vec<Duration> {
         self.slept.lock().unwrap().clone()
+    }
+
+    /// From now on, each wait stays until `release`.
+    pub fn hold(&self) {
+        self.held.send_replace(true);
+    }
+
+    /// Ends the held waits; later waits do not stay.
+    pub fn release(&self) {
+        self.held.send_replace(false);
+    }
+
+    /// Waits until a wait of the sleeper is held. Panics after 5 s.
+    pub async fn wait_held(&self) {
+        let start = std::time::Instant::now();
+        while self.waiting.load(Ordering::SeqCst) == 0 {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "no wait of the sleeper was held"
+            );
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
 }
 
@@ -130,6 +175,12 @@ impl RecordingSleeper {
 impl Sleeper for RecordingSleeper {
     async fn sleep(&self, d: Duration) {
         self.slept.lock().unwrap().push(d);
+        let mut held = self.held.subscribe();
+        if *held.borrow_and_update() {
+            self.waiting.fetch_add(1, Ordering::SeqCst);
+            let _ = held.wait_for(|h| !*h).await;
+            self.waiting.fetch_sub(1, Ordering::SeqCst);
+        }
         if let Some(clock) = &self.clock {
             clock.advance(jiff::SignedDuration::try_from(d).unwrap());
         }
@@ -375,10 +426,7 @@ impl Harness {
             ..ScriptedPrompter::default()
         });
         let opener = Arc::new(RecordingOpener::default());
-        let sleeper = Arc::new(RecordingSleeper {
-            slept: Mutex::new(Vec::new()),
-            clock: manual,
-        });
+        let sleeper = Arc::new(RecordingSleeper::new(manual));
         let mut config = Self::config(&home, &store, &prompter, &opener, &sleeper, &fake);
         if let Some(clock) = clock(home.path()) {
             config.clock = clock;

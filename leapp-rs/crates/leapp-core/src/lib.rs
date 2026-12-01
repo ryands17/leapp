@@ -15,7 +15,7 @@ mod store;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use uuid::Uuid;
 
@@ -45,6 +45,9 @@ pub struct Leapp {
     /// without the `state` lock: a keychain write can wait for a macOS prompt, and the `state`
     /// lock must stay free for the UI. Take it before `state`, never while `state` is held.
     token_lock: Mutex<()>,
+    /// The login slot of each integration: one login at a time (F45-D12). The map lock is held
+    /// only to find a slot.
+    logins: Mutex<HashMap<IntegrationId, Arc<tokio::sync::Mutex<sso::LoginSlot>>>>,
 }
 
 /// Everything that changes after `open`, under one lock.
@@ -89,6 +92,7 @@ impl Leapp {
                 login_generation: HashMap::new(),
             }),
             token_lock: Mutex::new(()),
+            logins: Mutex::new(HashMap::new()),
         })
     }
 

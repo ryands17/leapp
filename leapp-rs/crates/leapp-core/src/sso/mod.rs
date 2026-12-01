@@ -4,6 +4,7 @@ mod oidc;
 mod portal;
 mod sync;
 
+pub(crate) use oidc::LoginSlot;
 pub(crate) use portal::{RoleKeys, role_credentials};
 
 use std::time::Duration;

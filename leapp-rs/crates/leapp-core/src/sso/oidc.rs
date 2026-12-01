@@ -1,6 +1,7 @@
 //! The device-code login of an AWS SSO integration (spec 11.4, design option A): no refresh
 //! token, each login registers a new client.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use aws_sdk_ssooidc::config::retry::RetryConfig;
@@ -19,6 +20,53 @@ const CLIENT_TYPE: &str = "public";
 const GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// The wait between two `CreateToken` calls if AWS gives no interval.
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
+/// A `SlowDownException` adds this to the wait for the rest of the login.
+const SLOW_DOWN_STEP: Duration = Duration::from_secs(5);
+
+/// The login of one integration: one login at a time (F45-D12). A request that waited while a
+/// login ran gets the result of that login.
+#[derive(Default)]
+pub(crate) struct LoginSlot {
+    /// Bumped by each login when it starts.
+    attempt: u64,
+    /// How the last login failed. `None` while it runs, after a success, or after an error that
+    /// a waiting request does not share.
+    last_failure: Option<LoginFailure>,
+}
+
+/// A login failure that the requests which waited for that login also get.
+#[derive(Clone, Debug)]
+enum LoginFailure {
+    Cancelled,
+    TimedOut,
+    Aws(String),
+    Changed,
+    Closing,
+}
+
+impl LoginFailure {
+    /// The failure of `error`, if waiting requests share it.
+    fn of(error: &Error) -> Option<LoginFailure> {
+        Some(match error {
+            Error::SsoLoginCancelled => LoginFailure::Cancelled,
+            Error::SsoLoginTimeout => LoginFailure::TimedOut,
+            Error::Aws(m) => LoginFailure::Aws(m.clone()),
+            Error::IntegrationChanged => LoginFailure::Changed,
+            Error::Closing => LoginFailure::Closing,
+            _ => return None,
+        })
+    }
+
+    fn to_error(&self) -> Error {
+        match self {
+            LoginFailure::Cancelled => Error::SsoLoginCancelled,
+            LoginFailure::TimedOut => Error::SsoLoginTimeout,
+            LoginFailure::Aws(m) => Error::Aws(m.clone()),
+            LoginFailure::Changed => Error::IntegrationChanged,
+            LoginFailure::Closing => Error::Closing,
+        }
+    }
+}
 
 /// The access token of a login, and when it ends. It is a secret: no `Debug`.
 struct Token {
@@ -29,7 +77,45 @@ struct Token {
 impl Leapp {
     /// The access token of the integration: the one in the secret store while it has more than
     /// `SSO_TOKEN_MARGIN` left, else a new one from a login.
+    ///
+    /// One login at a time for each integration (F45-D12). A request notes the `attempt` of the
+    /// slot before it waits for it. If, after the wait, the attempt moved and there is no valid
+    /// token, the request returns the failure of that login and does not start a second login.
     pub(crate) async fn sso_token(&self, id: IntegrationId) -> Result<String> {
+        if let Some(token) = self.valid_sso_token(id)? {
+            return Ok(token);
+        }
+        let slot = self.login_slot(id);
+        // `None`: a login runs now, so the attempt moves before this request gets the slot.
+        let noted = slot.try_lock().ok().map(|s| s.attempt);
+        let mut slot = slot.lock().await;
+        if let Some(token) = self.valid_sso_token(id)? {
+            return Ok(token);
+        }
+        if noted != Some(slot.attempt)
+            && let Some(failure) = &slot.last_failure
+        {
+            return Err(failure.to_error());
+        }
+        // Set before the login: if the caller drops this future, no waiting request gets an old
+        // failure.
+        slot.attempt += 1;
+        slot.last_failure = None;
+        let result = self.login(id).await;
+        if let Err(e) = &result {
+            slot.last_failure = LoginFailure::of(e);
+        }
+        result
+    }
+
+    /// The login slot of the integration.
+    fn login_slot(&self, id: IntegrationId) -> Arc<tokio::sync::Mutex<LoginSlot>> {
+        self.logins.lock().unwrap().entry(id).or_default().clone()
+    }
+
+    /// The access token in the secret store, if the workspace says that it has more than
+    /// `SSO_TOKEN_MARGIN` left.
+    fn valid_sso_token(&self, id: IntegrationId) -> Result<Option<String>> {
         let expiration = {
             let state = self.state.lock().unwrap();
             state
@@ -39,13 +125,14 @@ impl Leapp {
                 .access_token_expiration
         };
         // The keychain is read without the `state` lock.
-        if let Some(expiration) = expiration
-            && expiration.duration_since(self.config.clock.now()) > SSO_TOKEN_MARGIN
-            && let Some(token) = self.config.secrets.get(&token_key(id))?
-        {
-            return Ok(token);
+        match expiration {
+            Some(expiration)
+                if expiration.duration_since(self.config.clock.now()) > SSO_TOKEN_MARGIN =>
+            {
+                self.config.secrets.get(&token_key(id))
+            }
+            _ => Ok(None),
         }
-        self.login(id).await
     }
 
     /// Logs in to the integration with the device code (spec 11.4 steps 2 to 4):
@@ -53,7 +140,10 @@ impl Leapp {
     /// user confirms the code. The device-code question runs while the poll runs; a cancel ends
     /// the login with `Error::SsoLoginCancelled`, and the end of the login drops the question
     /// (F45-D8). The new token goes in the secret store, its end in the workspace.
-    pub(crate) async fn login(&self, id: IntegrationId) -> Result<String> {
+    ///
+    /// A `RegisterClient` or `StartDeviceAuthorization` error gives `Error::Aws` with the message
+    /// of AWS. Call it only through `sso_token`, which makes sure that one login runs at a time.
+    async fn login(&self, id: IntegrationId) -> Result<String> {
         let (alias, portal_url, portal_region, generation) = {
             let state = self.state.lock().unwrap();
             if state.closing {
@@ -113,6 +203,7 @@ impl Leapp {
             client_secret,
             device_code,
             device.interval(),
+            device.expires_in(),
         );
         let token = tokio::select! {
             biased;
@@ -131,8 +222,13 @@ impl Leapp {
         Ok(token.access_token)
     }
 
-    /// Calls `CreateToken` after each wait of `interval` seconds until AWS gives the token. An
-    /// `AuthorizationPendingException` means that the user did not confirm the code yet.
+    /// Calls `CreateToken` after each wait of `interval` seconds (5 s if it is 0 or less) until
+    /// AWS gives the token (spec 11.4 step 4):
+    /// - `AuthorizationPendingException`: the user did not confirm the code yet; poll again.
+    /// - `SlowDownException`: the wait gets 5 s longer for the rest of this login.
+    /// - Any other error: `Error::SsoLoginTimeout` (spec 11.4 step 5).
+    /// - A wait that ends after `expires_in` seconds from the start: `Error::SsoLoginTimeout`.
+    /// - After `shutdown`, no `CreateToken` call: `Error::Closing`.
     async fn poll_token(
         &self,
         client: &aws_sdk_ssooidc::Client,
@@ -140,13 +236,26 @@ impl Leapp {
         client_secret: &str,
         device_code: &str,
         interval: i32,
+        expires_in: i32,
     ) -> Result<Token> {
-        let wait = u64::try_from(interval)
+        let mut wait = u64::try_from(interval)
             .ok()
             .filter(|s| *s > 0)
             .map_or(DEFAULT_INTERVAL, Duration::from_secs);
+        let deadline = self
+            .config
+            .clock
+            .now()
+            .checked_add(SignedDuration::from_secs(expires_in.into()))
+            .map_err(|_| Error::Aws("AWS returned an invalid device code lifetime".into()))?;
         loop {
             self.config.sleeper.sleep(wait).await;
+            if self.config.clock.now() > deadline {
+                return Err(Error::SsoLoginTimeout);
+            }
+            if self.state.lock().unwrap().closing {
+                return Err(Error::Closing);
+            }
             let result = client
                 .create_token()
                 .client_id(client_id)
@@ -165,10 +274,11 @@ impl Leapp {
                         expires_in: output.expires_in(),
                     });
                 }
-                Err(e)
-                    if e.as_service_error()
-                        .is_some_and(|e| e.is_authorization_pending_exception()) => {}
-                Err(e) => return Err(Error::Aws(aws_message(&e))),
+                Err(e) => match e.as_service_error() {
+                    Some(e) if e.is_authorization_pending_exception() => {}
+                    Some(e) if e.is_slow_down_exception() => wait += SLOW_DOWN_STEP,
+                    _ => return Err(Error::SsoLoginTimeout),
+                },
             }
         }
     }
@@ -207,7 +317,13 @@ impl Leapp {
             .find(|i| i.id == id)
             .expect("check_login found the integration");
         integration.access_token_expiration = Some(expiration);
-        store::save(&self.workspace_path, &next)?;
+        if let Err(e) = store::save(&self.workspace_path, &next) {
+            // No token without its expiration in the workspace. The keychain delete runs
+            // without the `state` lock.
+            drop(state);
+            let _ = self.config.secrets.delete(&token_key(id));
+            return Err(e);
+        }
         state.ws = next;
         Ok(())
     }
