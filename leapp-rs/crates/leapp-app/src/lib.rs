@@ -108,6 +108,8 @@ pub struct Ui {
     filter_menu_open: bool,
     /// The search field. Its text is `filter.search`: `set_filter` and the edits keep them equal.
     search: TextEdit,
+    /// The selected row. `sync_selection` clears it when the session is not in `shown_ids()`.
+    selected: Option<SessionId>,
     /// The segment dialogs and menu.
     segment: views::segment_dialog::SegmentState,
     /// The open delete confirm of an integration, if any.
@@ -162,6 +164,7 @@ impl Ui {
             filter: SessionFilter::default(),
             filter_menu_open: false,
             search: TextEdit::default(),
+            selected: None,
             segment: Default::default(),
             delete_integration: None,
             questions: VecDeque::new(),
@@ -205,6 +208,54 @@ impl Ui {
             .iter()
             .map(|s| s.id)
             .collect()
+    }
+
+    /// The selected row, if any.
+    pub fn selected(&self) -> Option<SessionId> {
+        self.selected
+    }
+
+    /// Selects the row of `id`.
+    pub(crate) fn select(&mut self, id: SessionId) {
+        self.selected = Some(id);
+    }
+
+    /// Clears the selection when its session is not in `shown_ids()` (hidden by the filter or
+    /// deleted). The one place that clears it. True if it cleared.
+    fn sync_selection(&mut self) -> bool {
+        let Some(id) = self.selected else {
+            return false;
+        };
+        let gone = !self.shown_ids().contains(&id);
+        if gone {
+            self.selected = None;
+        }
+        gone
+    }
+
+    /// Down selects the next row and Up the previous one; both stop at the ends. With no
+    /// selection, Down selects the first row and Up the last.
+    pub(crate) fn move_selection(&mut self, down: bool) {
+        self.sync_selection();
+        let shown = self.shown_ids();
+        let at = self
+            .selected
+            .and_then(|id| shown.iter().position(|&s| s == id));
+        let next = match (at, down) {
+            (None, true) => 0,
+            (None, false) => shown.len().wrapping_sub(1),
+            (Some(i), true) => (i + 1).min(shown.len() - 1),
+            (Some(i), false) => i.saturating_sub(1),
+        };
+        self.selected = shown.get(next).copied();
+    }
+
+    /// Enter: starts or stops the selected session. Nothing if none is selected.
+    pub(crate) fn toggle_selected(&mut self) {
+        self.sync_selection();
+        if let Some(id) = self.selected {
+            self.toggle(id);
+        }
     }
 
     /// The search field.
@@ -591,6 +642,7 @@ pub fn poll(s: &mut Ui, t: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    changed |= s.sync_selection();
     if !s.questions.is_empty() && !s.question_armed {
         let since = match s.question_since {
             Some(since) => since,
@@ -879,6 +931,18 @@ pub fn on_close(s: &mut Ui, tx: &mut Tx) {
     tx.quit();
 }
 
+/// The window-level key handler: it hears a key when nothing has focus, or when the focused
+/// control passed it on. Cmd+F focuses the search box.
+pub fn on_key(_: &mut Ui, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    let hit = rune::Chord::new(rune::ChordKey::Char('f'))
+        .with(rune::ChordMod::Primary)
+        .matches(ev);
+    if hit {
+        tx.focus("fld-search", true);
+    }
+    hit
+}
+
 /// The window can not get shorter than this: the toolbar, the header and a few rows.
 const MIN_WINDOW_HEIGHT: f32 = 480.0;
 
@@ -886,6 +950,7 @@ pub fn spec() -> AppSpec<Ui> {
     AppSpec {
         setup: Some(setup),
         poll: Some(poll),
+        on_key: Some(on_key),
         scenes: SCENES,
         min_size: Some((views::main_window::MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)),
         ..AppSpec::new("Leapp RS", (1100.0, 700.0), init, view)

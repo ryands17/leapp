@@ -69,6 +69,7 @@ impl AppHarness {
         let ui = Ui::new(leapp.clone(), tokio.handle().clone(), bridge.clone());
         let mut rt = Runtime::new(ui, leapp_app::view, SIZE, Env::new(false, 1.0));
         rt.poll = Some(leapp_app::poll);
+        rt.on_key = Some(leapp_app::on_key);
         let clipboard = rune::clipboard::memory();
         rt.use_clipboard(&clipboard);
         let mut h = AppHarness {
@@ -308,12 +309,27 @@ impl AppHarness {
         self.clipboard.text().map(|t| t.as_str().to_string())
     }
 
+    /// The key of the focused element, if any.
+    pub fn focused(&self) -> Option<String> {
+        self.rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .and_then(|e| e.key)
+    }
+
     /// Presses one key, such as `Key::Enter`, on the focused element.
     pub fn press(&mut self, key: Key) {
         self.rt.key(KeyEvent {
             key,
             mods: Mods::default(),
         });
+        self.frames(2);
+    }
+
+    /// Like `press`, with the modifiers `mods` held.
+    pub fn press_with(&mut self, key: Key, mods: Mods) {
+        self.rt.key(KeyEvent { key, mods });
         self.frames(2);
     }
 

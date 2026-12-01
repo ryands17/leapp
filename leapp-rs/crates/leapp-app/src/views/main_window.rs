@@ -231,11 +231,39 @@ fn table(s: &Ui, shown: &[&Session], k: &Kit, layer: &mut Vec<El>) -> El {
     let mut rows = col().w_full();
     for session in shown {
         let menu = super::row_menu::build(s, session, k, layer);
-        rows = rows.child(session_row(ws, session, menu, k));
+        rows = rows.child(session_row(
+            ws,
+            session,
+            s.selected() == Some(session.id),
+            menu,
+            k,
+        ));
     }
     col()
         .key("table")
         .role("grid")
+        .focusable(true)
+        .on_key(|s: &mut Ui, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
+            // Only the table itself: a control inside it (the `⋯` button) keeps its keys.
+            if tx.focused() != Some("table") || ev.mods != rune::Mods::default() {
+                return false;
+            }
+            match ev.key {
+                rune::Key::Down => {
+                    s.move_selection(true);
+                    true
+                }
+                rune::Key::Up => {
+                    s.move_selection(false);
+                    true
+                }
+                rune::Key::Enter => {
+                    s.toggle_selected();
+                    true
+                }
+                _ => false,
+            }
+        })
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -259,7 +287,7 @@ fn header_cell(key: &str, title: &str, k: &Kit) -> El {
 }
 
 /// One row. `menu` is the row's `⋯` button.
-fn session_row(ws: &Workspace, s: &Session, menu: El, k: &Kit) -> El {
+fn session_row(ws: &Workspace, s: &Session, selected: bool, menu: El, k: &Kit) -> El {
     let id = s.id;
     let profile = ws.profile_name(s.profile_id).unwrap_or_default();
     let name = text(s.name.clone())
@@ -290,6 +318,16 @@ fn session_row(ws: &Workspace, s: &Session, menu: El, k: &Kit) -> El {
     let mut line = row()
         .key(format!("row-{id}"))
         .role("row")
+        .focus_selected(selected)
+        .fill(if selected {
+            k.c.layer_02
+        } else {
+            Color::TRANSPARENT
+        })
+        .on_press_tx(move |s: &mut Ui, tx: &mut rune::Tx| {
+            s.select(id);
+            tx.focus("table", false);
+        })
         .on_double_press(move |s: &mut Ui| s.toggle(id))
         .on_secondary_press(move |s: &mut Ui, p, _| s.open_menu(id, Some(p)))
         .w_full()
