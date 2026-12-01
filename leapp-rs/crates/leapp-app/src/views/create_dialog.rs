@@ -92,10 +92,16 @@ impl FieldErrors {
             Field::Profile => &mut self.profile,
             Field::Region => &mut self.region,
             Field::MfaDevice => &mut self.mfa_device,
-            // The IAM User form has none of these fields: they are in the chained form.
-            Field::ParentSession | Field::RoleArn | Field::RoleSessionName | Field::ExternalId => {
-                &mut self.form
-            }
+            // The IAM User form has none of these fields: they are in the chained form or the
+            // integration form.
+            Field::ParentSession
+            | Field::RoleArn
+            | Field::RoleSessionName
+            | Field::ExternalId
+            | Field::Alias
+            | Field::PortalUrl
+            | Field::PortalRegion
+            | Field::SessionRegion => &mut self.form,
         }
     }
 }
@@ -218,18 +224,7 @@ fn submit(s: &mut Ui, _tx: &mut Tx) {
         }
     };
     // Always send a result, also if the task panics: else the form stays locked.
-    s.rt.spawn(async move { bridge.send(Msg::FormDone(save_result(task).await)) });
-}
-
-/// The result of the save task. A task that panics or is cancelled gives an error.
-async fn save_result(
-    task: tokio::task::JoinHandle<leapp_core::Result<()>>,
-) -> leapp_core::Result<()> {
-    task.await.unwrap_or_else(|_| {
-        Err(Error::Io(std::io::Error::other(
-            "the save stopped unexpectedly; try again",
-        )))
-    })
+    s.rt.spawn(async move { bridge.send(Msg::FormDone(crate::task_result(task, "save").await)) });
 }
 
 /// The result of [`submit`]. Success closes the dialog. An error shows under its field, or
@@ -486,23 +481,4 @@ fn buttons(k: &Kit, editing: bool, saving: bool) -> El {
                 .build(k)
                 .key("btn-create-submit"),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_panicking_save_gives_an_error() {
-        let task = tokio::spawn(async { panic!("the core call panics") });
-        let err = save_result(task).await.expect_err("an error");
-        assert_eq!(err.to_string(), "the save stopped unexpectedly; try again");
-    }
-
-    #[tokio::test]
-    async fn a_finished_save_keeps_its_result() {
-        assert!(save_result(tokio::spawn(async { Ok(()) })).await.is_ok());
-        let task = tokio::spawn(async { Err(Error::Closing) });
-        assert!(matches!(save_result(task).await, Err(Error::Closing)));
-    }
 }

@@ -4,10 +4,10 @@
 use uuid::Uuid;
 
 use super::edit::{Editing, changed_meanwhile};
-use super::iam_user::{Issued, aws_message, expiration_of, session_region};
+use super::iam_user::{Issued, expiration_of, session_region};
 use super::{parent_editing_error, pending_error, pending_on, profile_name};
 use crate::aws_files::SectionBody;
-use crate::error::{Error, Field, Result};
+use crate::error::{Error, Field, Result, aws_message};
 use crate::model::{
     IamRoleChainedUpdate, NewIamRoleChained, Session, SessionId, SessionKind, SessionStatus,
     role_arn_account,
@@ -174,16 +174,20 @@ impl Leapp {
         // The first session of `seen` is the one that was started; the others are its parents.
         let own_start = seen.is_empty();
         seen.push(session.id);
-        let SessionKind::IamRoleChained {
-            role_arn,
-            parent_session_id,
-            role_session_name,
-            external_id,
-        } = &session.kind
-        else {
+        let (role_arn, parent_session_id, role_session_name, external_id) = match &session.kind {
+            SessionKind::IamRoleChained {
+                role_arn,
+                parent_session_id,
+                role_session_name,
+                external_id,
+            } => (role_arn, parent_session_id, role_session_name, external_id),
             // A parent's new token is kept by `save_parent_token` below, under the key
             // generation check; only the session's own start keeps it at once.
-            return self.iam_user_credentials(session, own_start).await;
+            SessionKind::IamUser { .. } => {
+                return self.iam_user_credentials(session, own_start).await;
+            }
+            // No cache (F45-D6): each call gets new role credentials.
+            SessionKind::SsoRole { .. } => return self.sso_role_credentials(session).await,
         };
 
         // The key generation is taken with the parent, before its keys are read (F23-R7).

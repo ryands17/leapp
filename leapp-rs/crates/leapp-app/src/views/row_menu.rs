@@ -11,7 +11,7 @@ use crate::Ui;
 pub(crate) const MENU_BUTTON_WIDTH: f32 = 32.0;
 
 /// Three dots in a row.
-static ELLIPSIS: Icon = Icon {
+pub(crate) static ELLIPSIS: Icon = Icon {
     name: "leapp-ellipsis",
     view: 16.0,
     body: r#"<circle cx="3.5" cy="8" r="1.25" fill="currentColor"/><circle cx="8" cy="8" r="1.25" fill="currentColor"/><circle cx="12.5" cy="8" r="1.25" fill="currentColor"/>"#,
@@ -45,8 +45,8 @@ pub(crate) fn build(s: &Ui, session: &Session, k: &Kit, layer: &mut Vec<El>) -> 
 }
 
 /// The items, in this order (spec 14.3 without the F6 and F7 items): Start or Stop, Change
-/// region, Change named profile, Copy account number, Copy role ARN (chained sessions only),
-/// Edit, Delete.
+/// region, Change named profile, Copy account number, Copy role ARN (chained and SSO Role
+/// sessions), Edit (not for SSO Role sessions: a sync makes them), Delete.
 fn items(session: &Session) -> Vec<MenuItem> {
     let id = session.id;
     // A pending session can not start, stop or change now.
@@ -93,8 +93,15 @@ fn items(session: &Session) -> Vec<MenuItem> {
         });
     let role_arn = match &session.kind {
         SessionKind::IamRoleChained { role_arn, .. } => Some(role_arn.clone()),
+        // A real ARN (F45-D16), not the Leapp format that the workspace keeps.
+        SessionKind::SsoRole {
+            account_id,
+            role_name,
+            ..
+        } => Some(format!("arn:aws:iam::{account_id}:role/{role_name}")),
         SessionKind::IamUser { .. } => None,
     };
+    let editable = !matches!(session.kind, SessionKind::SsoRole { .. });
     let copy_role_arn = role_arn.map(|arn| {
         MenuItem::new("Copy role ARN").on_select_tx(move |s: &mut Ui, tx: &mut Tx| {
             s.close_menu();
@@ -103,6 +110,9 @@ fn items(session: &Session) -> Vec<MenuItem> {
     });
     let mut items = vec![toggle, region, profile, copy];
     items.extend(copy_role_arn);
-    items.extend([edit, delete]);
+    if editable {
+        items.push(edit);
+    }
+    items.push(delete);
     items
 }

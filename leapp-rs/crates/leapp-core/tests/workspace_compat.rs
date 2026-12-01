@@ -89,3 +89,65 @@ async fn the_broken_file_stamp_keeps_its_format() {
         .collect();
     assert_eq!(shape, "ddddddddTdddddd.dddZ", "{stamp}");
 }
+
+/// A `workspace.json` as the F3 build wrote it: settings, a managed profile and a chained session,
+/// but no `integrations`.
+const F3_WORKSPACE: &str = r#"{
+  "version": 1,
+  "sessions": [
+    {
+      "id": "5f1c1a52-6a52-4a0e-9d54-0f2f8d3f7a11",
+      "name": "dev",
+      "region": "eu-west-1",
+      "profile_id": "0b6f0f0e-2f3c-4f0e-8d57-3f3a7c1b9a22",
+      "status": "inactive",
+      "start_time": null,
+      "session_token_expiration": null,
+      "kind": { "type": "iam_user", "mfa_device": null, "account": "123456789012" }
+    },
+    {
+      "id": "7d2e3b63-7b63-4b1f-8e65-1a3a8e4c8b33",
+      "name": "deploy",
+      "region": "us-west-2",
+      "profile_id": "0b6f0f0e-2f3c-4f0e-8d57-3f3a7c1b9a22",
+      "status": "inactive",
+      "start_time": null,
+      "session_token_expiration": null,
+      "kind": {
+        "type": "iam_role_chained",
+        "role_arn": "arn:aws:iam::123456789012:role/deploy",
+        "parent_session_id": "5f1c1a52-6a52-4a0e-9d54-0f2f8d3f7a11",
+        "role_session_name": null,
+        "external_id": null
+      }
+    }
+  ],
+  "profiles": [
+    { "id": "0b6f0f0e-2f3c-4f0e-8d57-3f3a7c1b9a22", "name": "default" }
+  ],
+  "managed_profiles": {},
+  "settings": { "default_region": "eu-west-1" }
+}"#;
+
+/// An F3 file has no `integrations`: it loads unchanged with none, and a save keeps it loadable.
+#[tokio::test]
+async fn an_f3_workspace_file_loads_with_no_integrations() {
+    let h = Harness::new().await;
+    let path = h.workspace_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, F3_WORKSPACE).unwrap();
+
+    let h = h.reopen();
+    let ws = h.leapp.workspace();
+    assert_eq!(ws.sessions.len(), 2, "the file must load, not move aside");
+    assert!(ws.integrations.is_empty());
+    assert_eq!(ws.settings.default_region, "eu-west-1");
+
+    let mut settings = ws.settings.clone();
+    settings.default_region = "us-west-2".into();
+    h.leapp.update_settings(settings).unwrap();
+    let h = h.reopen();
+    let after = h.leapp.workspace();
+    assert_eq!(after.sessions, ws.sessions);
+    assert!(after.integrations.is_empty());
+}

@@ -14,8 +14,11 @@ Run all commands in `leapp-rs/`.
 - Headless snapshots (no window, no real home, no keychain):
   `cargo run -p leapp-app -- --snap target/shots/main-empty.png`, add `--scene one-session`,
   `--scene create-dialog`, `create-dialog-region`, `create-dialog-profile`, `settings-profiles`,
-  `chained-dialog` or `choose-type` for other states (`--list-scenes` lists them). Scenes are
-  in `SCENES` in `crates/leapp-app/src/lib.rs`.
+  `chained-dialog`, `choose-type`, `integration-dialog`, `device-code`, `sso-sessions` or
+  `set-region-all` for other states (`--list-scenes` lists them). Scenes are in `SCENES` in
+  `crates/leapp-app/src/lib.rs`. A scene needs no AWS: `sso-sessions` and `set-region-all` put
+  the online state and the 4 SSO rows only in the workspace copy of the UI (core has no call that
+  adds SSO sessions without a sync).
 
 ## Rules
 
@@ -26,6 +29,10 @@ Run all commands in `leapp-rs/`.
   never go in `workspace.json`, logs, `Debug` output, error text or the element tree. The access key
   ID is an identifier (owner ruling): it may show in the UI and the element tree, but it is kept
   only in the `SecretStore` and never goes in `workspace.json`, logs, `Debug` output or error text.
+- The SSO access token, the OIDC client secret and the device code are secrets too. The access
+  token is kept only in the `SecretStore` under the key `sso-token-<integration id>`. The client
+  ID and secret are never stored (each login registers again). The user code (`ABCD-EFGH`) and
+  the verification URL are not secrets: the device-code dialog shows them.
 - `leapp-core` must not depend on Rune.
 
 ## Rune
@@ -44,6 +51,9 @@ Run all commands in `leapp-rs/`.
 - The region field is a rune-kit `Combobox` keyed `sel-region`: its trigger is
   `sel-region-value-trigger`, its options are `sel-region-option-<region>`, and typed text goes to
   its search field once it is open. Tests find a region by typing it, not by its list position.
+- `sel-session-region` (integration dialog) is a region `Combobox` with the extra first option
+  `none` (`sel-session-region-option-none`, `fields::optional_region_field`). The list opens on
+  the current option, so tests find `none` by typing `none` too.
 - Every question (overwrite and MFA) ignores answers for `CONFIRM_ARM_SECONDS` (0.5 s of harness
   time) after it comes to the front, and its buttons are disabled until then. UI tests call
   `h.wait_for_arming()` before they tap `btn-overwrite-*` or `btn-mfa-*`.
@@ -81,6 +91,27 @@ Run all commands in `leapp-rs/`.
   `fld-role-arn`, `fld-role-session-name`, `fld-external-id`, `err-chained-name`, `err-parent`,
   `err-role-arn`, `err-role-session-name`, `err-external-id`, `err-chained-form`,
   `btn-chained-submit`, `btn-chained-cancel`.
+- F4 and F5 keys. Sidebar: `sidebar`, `nav-all-sessions`, `nav-integrations` (the
+  `Integrations` header), `btn-add-integration` (its ⊕), `nav-integration-<id>` (the alias; a tap
+  shows only the SSO sessions of that integration and the chained sessions below them, at each
+  depth), `dot-integration-<id>` (its label is `offline` or
+  `online, expires in N hours`), `integration-menu-<id>` (the `⋯` button). The integration menu
+  is the `Menu` `imenu-<id>` (frame `imenu-<id>-menu`, items `imenu-<id>-item<i>`); its items by
+  label, in this order: `Log in and sync` (offline) or `Sync` (online), `Log out`,
+  `Set region for all sessions…`, `Edit`, `Delete` (`AppHarness::tap_integration_menu_item`).
+  Toolbar and main pane: `btn-sync-all`, `btn-empty-add-integration`, `status-bar`,
+  `cell-role-<id>`. Type chooser: `btn-type-aws-sso`. Integration form: `dlg-integration`
+  (rune-kit `Dialog` key `dlg-intg`), `fld-alias`, `fld-portal-url`, `sel-portal-region`,
+  `txt-session-region-help`, `err-alias`, `err-portal-url`, `err-portal-region`,
+  `err-session-region`, `err-integration-form`, `btn-integration-submit`,
+  `btn-integration-cancel`. Device-code dialog:
+  `dlg-device-code` (rune-kit `Dialog` key `device-code`), `txt-user-code`,
+  `btn-device-open-browser`, `btn-device-cancel`. Delete integration: `dlg-delete-integration`
+  (rune-kit `Dialog` key `dlg-del-intg`), `btn-delete-integration-yes`,
+  `btn-delete-integration-no`. Set region for all: `dlg-set-region-all` (rune-kit `Dialog` key
+  `dlg-set-region`), `txt-set-region-all`, `sel-set-region-all` (options
+  `sel-set-region-all-option-<region>`), `err-set-region-all`, `btn-set-region-all-save`,
+  `btn-set-region-all-cancel`.
 - Core `change_sessions(ids, change)` (`sessions/change.rs`) is the one path for a change of many
   sessions (region, profile, rename or delete of a profile). It reserves the sessions with
   `Editing` (`sessions/edit.rs`) so that no start or refresh runs on them, stops the `Active` ones,
@@ -116,7 +147,26 @@ Run all commands in `leapp-rs/`.
   keychain write must be one step, hold `Leapp::token_lock` (take it before `state`, never while
   `state` is held) and take `state` only for the short checks. `save_parent_token`
   (`sessions/iam_user.rs`) and the key change of `update_iam_user` (`sessions/edit.rs`) do this
-  for the key generation check (F1-R4). F4 (SSO tokens) uses the same rule.
+  for the key generation check (F1-R4). F4 follows the same rule: `save_sso_token`, and the
+  token delete of a logout (`end_sso_login`), hold `token_lock` (`sso/oidc.rs`).
+- F4 sync in the app (`views/status_bar.rs`): `btn-sync-all` (toolbar, disabled while no
+  integration is online) and the integration menu sync go through `Ui::spawn_syncs`. `Ui::syncing`
+  holds the integrations of a sync in flight: a second tap on a sync of one of them is ignored.
+  One tap gives one `Msg::SyncDone` with all results. `status-bar` shows the progress, then the
+  result for `SYNC_DONE_SECONDS` (5 s of `poll` time). A core task in the app uses
+  `crate::task_result` (a panic gives an error), and two or more errors for one toast are joined
+  with `; `.
+- `Config::new` uses a `RecordingOpener`: it records the URL and opens no browser. Only `main.rs`
+  sets `SystemOpener`, and only for a run with a window.
+- The device-code question has no answer: core drops its `show_device_code` future when the login
+  ends (token, timeout, error, shutdown), and `UiPrompter` then closes the dialog
+  (`Msg::DeviceCodeClosed`). A prompter must close its dialog when that future drops.
+- The login poll waits through `Config.sleeper`. Core tests use a `RecordingSleeper` (it records
+  each wait and moves the `ManualClock`); the app harness uses a `ShortSleeper` (at most 10 ms of
+  real time). The sync throttle (`SSO_THROTTLE_WINDOW`, `SSO_RETRY_BACKOFF`) uses real time.
+- `aws-sdk-sso` and `aws-sdk-ssooidc` use REST-JSON. `fake-aws` routes these calls by method and
+  path (`POST /token`, `GET /assignment/accounts`, ...), and its errors give the code in the
+  `x-amzn-ErrorType` header.
 - `aws-sdk-sts` needs the `rt-tokio` feature. Without it, the client panics at build time.
 - The pinned `aws-sdk-sts` uses the Query protocol (form body, `Action=...`).
   `fake-aws` answers in that protocol.

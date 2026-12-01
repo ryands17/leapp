@@ -1,17 +1,22 @@
-//! A fake AWS STS server for tests.
+//! A fake AWS server for tests: STS, SSO-OIDC and the SSO portal.
 //!
 //! The pinned `aws-sdk-sts` uses the Query protocol: a form-encoded body with
 //! `Action=<name>`. This server answers `GetSessionToken`, `AssumeRole` and `GetCallerIdentity`
 //! in that protocol.
+//!
+//! The SSO-OIDC and SSO clients use REST-JSON: the method and the path name the operation. This
+//! server answers `RegisterClient`, `StartDeviceAuthorization` and `CreateToken` (SSO-OIDC), and
+//! `ListAccounts`, `ListAccountRoles`, `GetRoleCredentials` and `Logout` (SSO portal).
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use serde_json::{Value, json};
 
 /// One request that the server received.
 #[derive(Clone, Debug)]
@@ -22,6 +27,30 @@ pub struct Recorded {
     pub access_key_id: Option<String>,
     /// From the `x-amz-security-token` header (temporary credentials only).
     pub session_token: Option<String>,
+    /// From the `x-amz-sso_bearer_token` header (SSO portal operations only).
+    pub bearer_token: Option<String>,
+    /// The time when the request arrived.
+    pub at: Instant,
+}
+
+/// One account of the fake SSO portal, with the names of its roles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FakeAccount {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub roles: Vec<String>,
+}
+
+impl FakeAccount {
+    pub fn new(id: &str, name: &str, email: &str, roles: &[&str]) -> FakeAccount {
+        FakeAccount {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            email: email.to_owned(),
+            roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+        }
+    }
 }
 
 struct Failure {
@@ -39,6 +68,27 @@ struct Inner {
     /// Number of `AssumeRole` answers with keys so far.
     assumed: usize,
     account: Option<String>,
+    /// Base URL of the server, for the verification URI.
+    url: String,
+    sso: Sso,
+}
+
+/// The state of the fake SSO-OIDC and SSO portal.
+#[derive(Default)]
+struct Sso {
+    accounts: Vec<FakeAccount>,
+    page_size: Option<usize>,
+    device_interval: Option<i32>,
+    device_expires_in: Option<i32>,
+    token_expires_in: Option<i32>,
+    /// Number of `RegisterClient`, `StartDeviceAuthorization`, `CreateToken` and
+    /// `GetRoleCredentials` answers so far.
+    clients: usize,
+    devices: usize,
+    tokens: usize,
+    credentials: usize,
+    /// The access tokens that work now: issued, and not revoked or logged out.
+    valid_tokens: HashSet<String>,
 }
 
 type Shared = Arc<Mutex<Inner>>;
@@ -58,6 +108,7 @@ impl FakeAws {
             .expect("bind fake AWS port");
         let url = format!("http://{}", listener.local_addr().expect("local address"));
         let inner = Shared::default();
+        inner.lock().unwrap().url = url.clone();
         let app = Router::new().fallback(handle).with_state(inner.clone());
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -115,6 +166,38 @@ impl FakeAws {
             .or_default()
             .push_back(delay);
     }
+
+    /// Set the accounts and roles of the SSO portal. Default: no accounts.
+    pub fn set_sso_accounts(&self, accounts: Vec<FakeAccount>) {
+        self.inner.lock().unwrap().sso.accounts = accounts;
+    }
+
+    /// Set the most items in one page of `ListAccounts` and `ListAccountRoles`. A smaller
+    /// `max_result` of the request wins. Default 30.
+    pub fn set_sso_page_size(&self, n: usize) {
+        self.inner.lock().unwrap().sso.page_size = Some(n);
+    }
+
+    /// Set the `interval` that `StartDeviceAuthorization` answers. Default 5.
+    pub fn set_device_interval(&self, secs: i32) {
+        self.inner.lock().unwrap().sso.device_interval = Some(secs);
+    }
+
+    /// Set the `expiresIn` that `StartDeviceAuthorization` answers. Default 600.
+    pub fn set_device_expires_in(&self, secs: i32) {
+        self.inner.lock().unwrap().sso.device_expires_in = Some(secs);
+    }
+
+    /// Set the `expiresIn` that `CreateToken` answers. Default 28800.
+    pub fn set_token_expires_in(&self, secs: i32) {
+        self.inner.lock().unwrap().sso.token_expires_in = Some(secs);
+    }
+
+    /// Revoke all SSO access tokens issued so far. The portal then answers
+    /// `UnauthorizedException` for them. Tokens issued later work.
+    pub fn revoke_sso_tokens(&self) {
+        self.inner.lock().unwrap().sso.valid_tokens.clear();
+    }
 }
 
 impl Drop for FakeAws {
@@ -130,8 +213,38 @@ fn account_of(inner: &Inner) -> String {
         .unwrap_or_else(|| "123456789012".to_owned())
 }
 
-async fn handle(State(inner): State<Shared>, headers: HeaderMap, body: String) -> Response {
-    let params = parse_form(&body);
+async fn handle(
+    State(inner): State<Shared>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let at = Instant::now();
+    match rest_json_action(&method, uri.path()) {
+        Some(action) => handle_sso(inner, action, &uri, &headers, &body, at).await,
+        None => handle_query(inner, &headers, &body, at).await,
+    }
+}
+
+/// The REST-JSON operation of a method and a path, else `None` (then it is a Query request).
+fn rest_json_action(method: &Method, path: &str) -> Option<&'static str> {
+    let action = match (method.as_str(), path) {
+        ("POST", "/client/register") => "RegisterClient",
+        ("POST", "/device_authorization") => "StartDeviceAuthorization",
+        ("POST", "/token") => "CreateToken",
+        ("GET", "/assignment/accounts") => "ListAccounts",
+        ("GET", "/assignment/roles") => "ListAccountRoles",
+        ("GET", "/federation/credentials") => "GetRoleCredentials",
+        ("POST", "/logout") => "Logout",
+        _ => return None,
+    };
+    Some(action)
+}
+
+/// Answer a Query (STS) request.
+async fn handle_query(inner: Shared, headers: &HeaderMap, body: &str, at: Instant) -> Response {
+    let params = parse_form(body);
     let action = params.get("Action").cloned().unwrap_or_default();
     let access_key_id = headers
         .get(header::AUTHORIZATION)
@@ -149,6 +262,8 @@ async fn handle(State(inner): State<Shared>, headers: HeaderMap, body: String) -
             params: params.clone(),
             access_key_id,
             session_token,
+            bearer_token: None,
+            at,
         });
         let failure = inner
             .failures
@@ -216,6 +331,233 @@ async fn handle(State(inner): State<Shared>, headers: HeaderMap, body: String) -
 </GetSessionTokenResponse>"#
     );
     ([(header::CONTENT_TYPE, "text/xml")], xml).into_response()
+}
+
+/// Answer a REST-JSON (SSO-OIDC or SSO portal) request.
+async fn handle_sso(
+    inner: Shared,
+    action: &'static str,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &str,
+    at: Instant,
+) -> Response {
+    let mut params = parse_form(uri.query().unwrap_or(""));
+    if let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(body) {
+        for (key, value) in fields {
+            match value {
+                Value::String(s) => {
+                    params.insert(key, s);
+                }
+                Value::Number(n) => {
+                    params.insert(key, n.to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+    let bearer_token = headers
+        .get("x-amz-sso_bearer_token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+
+    let (outcome, delay) = {
+        let mut inner = inner.lock().unwrap();
+        inner.requests.push(Recorded {
+            action: action.to_owned(),
+            params: params.clone(),
+            access_key_id: None,
+            session_token: None,
+            bearer_token: bearer_token.clone(),
+            at,
+        });
+        let failure = inner.failures.get_mut(action).and_then(VecDeque::pop_front);
+        let delay = inner.delays.get_mut(action).and_then(VecDeque::pop_front);
+        let outcome = match failure {
+            Some(f) => Err(f),
+            None => sso_answer(&mut inner, action, &params, bearer_token.as_deref()),
+        };
+        (outcome, delay)
+    };
+
+    if let Some(delay) = delay {
+        tokio::time::sleep(delay).await;
+    }
+    match outcome {
+        Ok(Some(answer)) => (
+            [(header::CONTENT_TYPE, "application/json")],
+            answer.to_string(),
+        )
+            .into_response(),
+        Ok(None) => StatusCode::OK.into_response(),
+        Err(f) => rest_json_error(&f),
+    }
+}
+
+/// The JSON answer of an SSO operation (`None` for an empty body), or the error of a check.
+fn sso_answer(
+    inner: &mut Inner,
+    action: &str,
+    params: &BTreeMap<String, String>,
+    bearer_token: Option<&str>,
+) -> Result<Option<Value>, Failure> {
+    let now = jiff::Timestamp::now().as_second();
+    let url = inner.url.clone();
+    let sso = &mut inner.sso;
+    let is_portal = matches!(
+        action,
+        "ListAccounts" | "ListAccountRoles" | "GetRoleCredentials" | "Logout"
+    );
+    if is_portal && !bearer_token.is_some_and(|t| sso.valid_tokens.contains(t)) {
+        return Err(Failure {
+            status: 401,
+            code: "UnauthorizedException".to_owned(),
+            message: "Session token not found or invalid".to_owned(),
+        });
+    }
+    let answer = match action {
+        "RegisterClient" => {
+            sso.clients += 1;
+            let n = sso.clients;
+            json!({
+                "clientId": format!("fake-client-{n}"),
+                "clientSecret": format!("fake-client-secret-{n}"),
+                "clientIdIssuedAt": now,
+                "clientSecretExpiresAt": now + 90 * 86400,
+            })
+        }
+        "StartDeviceAuthorization" => {
+            sso.devices += 1;
+            let n = sso.devices;
+            json!({
+                "deviceCode": format!("fake-device-{n}"),
+                "userCode": "ABCD-EFGH",
+                "verificationUri": format!("{url}/device"),
+                "verificationUriComplete": format!("{url}/device?user_code=ABCD-EFGH"),
+                "expiresIn": sso.device_expires_in.unwrap_or(600),
+                "interval": sso.device_interval.unwrap_or(5),
+            })
+        }
+        "CreateToken" => {
+            sso.tokens += 1;
+            let token = format!("fake-sso-access-{}", sso.tokens);
+            sso.valid_tokens.insert(token.clone());
+            json!({
+                "accessToken": token,
+                "tokenType": "Bearer",
+                "expiresIn": sso.token_expires_in.unwrap_or(28800),
+            })
+        }
+        "ListAccounts" => {
+            let accounts: Vec<Value> = sso
+                .accounts
+                .iter()
+                .map(|a| json!({"accountId": a.id, "accountName": a.name, "emailAddress": a.email}))
+                .collect();
+            let (page, next) = page_of(&accounts, params, sso.page_size)?;
+            json!({"accountList": page, "nextToken": next})
+        }
+        "ListAccountRoles" => {
+            let account = find_account(&sso.accounts, params)?;
+            let roles: Vec<Value> = account
+                .roles
+                .iter()
+                .map(|r| json!({"roleName": r, "accountId": account.id}))
+                .collect();
+            let (page, next) = page_of(&roles, params, sso.page_size)?;
+            json!({"roleList": page, "nextToken": next})
+        }
+        "GetRoleCredentials" => {
+            let account = find_account(&sso.accounts, params)?;
+            let role = params.get("role_name").map(String::as_str).unwrap_or("");
+            if !account.roles.iter().any(|r| r == role) {
+                return Err(not_found());
+            }
+            sso.credentials += 1;
+            let n = sso.credentials;
+            json!({"roleCredentials": {
+                "accessKeyId": format!("ASIASSO{n:04}"),
+                "secretAccessKey": format!("fake-sso-secret-{n}"),
+                "sessionToken": format!("fake-sso-token-{n}"),
+                "expiration": (now + 3600) * 1000,
+            }})
+        }
+        "Logout" => {
+            if let Some(token) = bearer_token {
+                sso.valid_tokens.remove(token);
+            }
+            return Ok(None);
+        }
+        _ => unreachable!("rest_json_action gives only the actions above"),
+    };
+    Ok(Some(answer))
+}
+
+/// The account that the `account_id` query names, else `ResourceNotFoundException`.
+fn find_account<'a>(
+    accounts: &'a [FakeAccount],
+    params: &BTreeMap<String, String>,
+) -> Result<&'a FakeAccount, Failure> {
+    let id = params.get("account_id").map(String::as_str).unwrap_or("");
+    accounts.iter().find(|a| a.id == id).ok_or_else(not_found)
+}
+
+fn not_found() -> Failure {
+    Failure {
+        status: 404,
+        code: "ResourceNotFoundException".to_owned(),
+        message: "The account or role does not exist.".to_owned(),
+    }
+}
+
+/// One page of `items`: it starts at the `next_token` index and holds the smaller of the page
+/// size and `max_result` items. The next token is the index of the next item, as text.
+fn page_of(
+    items: &[Value],
+    params: &BTreeMap<String, String>,
+    page_size: Option<usize>,
+) -> Result<(Vec<Value>, Option<String>), Failure> {
+    let invalid = || Failure {
+        status: 400,
+        code: "InvalidRequestException".to_owned(),
+        message: "The next token or the max result is not valid.".to_owned(),
+    };
+    let start: usize = match params.get("next_token") {
+        Some(t) => t.parse().map_err(|_| invalid())?,
+        None => 0,
+    };
+    let mut size = page_size.unwrap_or(30);
+    if let Some(max) = params.get("max_result") {
+        size = size.min(max.parse().map_err(|_| invalid())?);
+    }
+    let start = start.min(items.len());
+    let end = start.saturating_add(size.max(1)).min(items.len());
+    let next = (end < items.len()).then(|| end.to_string());
+    Ok((items[start..end].to_vec(), next))
+}
+
+/// A REST-JSON error. The SDK reads the code from the `x-amzn-ErrorType` header and the
+/// message from `message`.
+fn rest_json_error(f: &Failure) -> Response {
+    let status = StatusCode::from_u16(f.status).unwrap_or(StatusCode::BAD_REQUEST);
+    let body = json!({
+        "__type": f.code,
+        "message": f.message,
+        "error": f.code,
+        "error_description": f.message,
+    });
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (
+                header::HeaderName::from_static("x-amzn-errortype"),
+                f.code.as_str(),
+            ),
+        ],
+        body.to_string(),
+    )
+        .into_response()
 }
 
 /// The `AssumeRole` answer with the `n`th chained keys.

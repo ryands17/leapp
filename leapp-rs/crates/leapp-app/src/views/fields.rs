@@ -45,6 +45,16 @@ impl RegionChoice {
             combo: ComboboxState::default(),
         }
     }
+
+    /// The choice of a select with a none option: `region`, or [`NO_REGION_OPTION`] for `None`.
+    pub(crate) fn optional(region: Option<&str>) -> RegionChoice {
+        RegionChoice::new(region.unwrap_or(NO_REGION_OPTION))
+    }
+
+    /// The chosen region of a select with a none option. `None` for [`NO_REGION_OPTION`].
+    pub(crate) fn chosen_optional(&self) -> Option<String> {
+        (self.region != NO_REGION_OPTION).then(|| self.region.clone())
+    }
 }
 
 /// A label on the left, the input on the right, and the error text under the input.
@@ -52,7 +62,9 @@ pub(crate) fn field(k: &Kit, label: &str, err_key: &str, err: Option<&str>, inpu
     let label = text(label.to_string())
         .font(k.ty.ui)
         .color(k.c.text_base)
-        .w(LABEL_WIDTH);
+        .w(LABEL_WIDTH)
+        // A long label, such as the portal region label, takes two lines.
+        .wrap();
     let mut right = col().gap(4.0).child(input);
     if let Some(message) = err {
         right = right.child(
@@ -127,6 +139,10 @@ pub(crate) fn profile_field(
     el().key(key).child(select)
 }
 
+/// The option ID of "no region" in a region select with a none option. Its key is
+/// `<key>-option-none`. No AWS region has this name.
+pub(crate) const NO_REGION_OPTION: &str = "none";
+
 /// The region select keyed `key`: its trigger is `<key>-value-trigger` and its options are
 /// `<key>-option-<region>`. `on` gives the choice in the state; `chosen` runs after each choice.
 pub(crate) fn region_field(
@@ -137,9 +153,36 @@ pub(crate) fn region_field(
     k: &Kit,
     layer: &mut Vec<El>,
 ) -> El {
-    let regions: Vec<ComboboxOption> = REGIONS
-        .iter()
-        .map(|r| ComboboxOption::new(*r, *r))
+    region_select(key, None, choice, on, chosen, k, layer)
+}
+
+/// Like [`region_field`], with the first option [`NO_REGION_OPTION`] (text `none_label`). When
+/// the user chooses it, the region of the choice is [`NO_REGION_OPTION`].
+pub(crate) fn optional_region_field(
+    key: &str,
+    none_label: &str,
+    choice: &RegionChoice,
+    on: impl Fn(&mut Ui) -> &mut RegionChoice + Clone + 'static,
+    chosen: impl Fn(&mut Ui) + 'static,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> El {
+    region_select(key, Some(none_label), choice, on, chosen, k, layer)
+}
+
+fn region_select(
+    key: &str,
+    none_label: Option<&str>,
+    choice: &RegionChoice,
+    on: impl Fn(&mut Ui) -> &mut RegionChoice + Clone + 'static,
+    chosen: impl Fn(&mut Ui) + 'static,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> El {
+    let none = none_label.map(|label| ComboboxOption::new(NO_REGION_OPTION, label));
+    let regions: Vec<ComboboxOption> = none
+        .into_iter()
+        .chain(REGIONS.iter().map(|r| ComboboxOption::new(*r, *r)))
         .collect();
     let combo = on.clone();
     let select = Combobox::new(key, &choice.combo, &regions, move |s: &mut Ui| {

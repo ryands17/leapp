@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{AppHarness, iam_user};
+use common::{AppHarness, iam_user, sso_session, synced_my_org};
 use leapp_core::{Leapp, NewIamRoleChained, SessionId, SessionStatus};
 
 const ROLE_ARN: &str = "arn:aws:iam::123456789012:role/deploy";
@@ -308,4 +308,36 @@ fn delete_of_a_parent_names_its_chain() {
         assert!(!h.has(&format!("row-{id}")), "the row of {id} is gone");
     }
     assert!(h.leapp.workspace().sessions.is_empty());
+}
+
+#[test]
+fn an_sso_row_menu_has_no_edit() {
+    let mut h = AppHarness::new();
+    synced_my_org(&mut h);
+    let id = sso_session(&h.rt.state, "111111111111", "Admin");
+
+    open_menu(&mut h, id);
+    assert_eq!(
+        menu_items(&h, id),
+        [
+            "Start session",
+            "Change region…",
+            "Change named profile…",
+            "Copy account number",
+            "Copy role ARN",
+            "Delete session"
+        ]
+    );
+    // A real role ARN (F45-D16), not the Leapp format that the workspace keeps.
+    h.tap_menu_item(id, "Copy role ARN");
+    h.frames(2);
+    assert_eq!(
+        h.clipboard_text().as_deref(),
+        Some("arn:aws:iam::111111111111:role/Admin")
+    );
+
+    open_menu(&mut h, id);
+    h.tap_menu_item(id, "Copy account number");
+    h.frames(2);
+    assert_eq!(h.clipboard_text().as_deref(), Some("111111111111"));
 }

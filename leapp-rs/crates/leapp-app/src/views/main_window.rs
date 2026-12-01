@@ -1,15 +1,17 @@
 //! The main window: a sidebar on the left; a toolbar and the session table on the right
 //! (spec 14.1).
 
-use leapp_core::{Session, SessionKind, SessionStatus, Workspace};
+use std::collections::HashSet;
+
+use leapp_core::{IntegrationId, Session, SessionId, SessionKind, SessionStatus, Workspace};
 use rune::{Color, El, Icon, ScrollSpec, col, el, hairline, oklch, row, text};
-use rune_kit::{Button, IconButton, IconButtonVariant, Kit, Spinner};
+use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Spinner};
 
 use super::row_menu::MENU_BUTTON_WIDTH;
+use super::sidebar::SIDEBAR_WIDTH;
 
 use crate::Ui;
 
-const SIDEBAR_WIDTH: f32 = 220.0;
 const TOOLBAR_HEIGHT: f32 = 52.0;
 const ROW_HEIGHT: f32 = 56.0;
 const ROLE_WIDTH: f32 = 150.0;
@@ -39,6 +41,13 @@ static PLUS_CIRCLE: Icon = Icon {
     body: r#"<circle cx="8" cy="8" r="6.5" stroke="currentColor"/><path d="M8 5V11M5 8H11" stroke="currentColor" stroke-linecap="round"/>"#,
 };
 
+/// The ⟳ of the toolbar: two arrows in a circle.
+static SYNC: Icon = Icon {
+    name: "leapp-sync",
+    view: 16.0,
+    body: r#"<path d="M13.5 8A5.5 5.5 0 0 1 3.6 11.3M2.5 8A5.5 5.5 0 0 1 12.4 4.7" stroke="currentColor" stroke-linecap="round"/><path d="M12.6 2V4.9H9.7M3.4 14V11.1H6.3" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 /// Leapp's IAM User chip colour.
 fn orange() -> Color {
     oklch(0.75, 0.17, 60.0)
@@ -56,7 +65,7 @@ pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         .h_full()
         .min_w(0.0)
         .fill(k.c.bg_base)
-        .child(toolbar(k))
+        .child(toolbar(s, k))
         .child(hairline(k.c.border_muted));
     main = if s.ws.sessions.is_empty() {
         main.child(empty_state(k))
@@ -66,38 +75,18 @@ pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some(message) = &s.error {
         main = main.child(error_toast(message, k));
     }
+    if let Some(bar) = super::status_bar::view(s, k) {
+        main = main.child(bar);
+    }
     row()
         .w_full()
         .h_full()
         .fill(k.c.page)
-        .child(sidebar(k))
+        .child(super::sidebar::view(s, k, layer, TOOLBAR_HEIGHT))
         .child(main)
 }
 
-fn sidebar(k: &Kit) -> El {
-    let all_sessions = row()
-        .key("nav-all-sessions")
-        .role("button")
-        .label("All Sessions")
-        .h(32.0)
-        .px(10.0)
-        .center_y()
-        .radius(k.radius.md)
-        .fill(k.c.layer_02)
-        .child(text("All Sessions").font(k.ty.ui).color(k.c.text_base));
-    col()
-        .key("sidebar")
-        .w(SIDEBAR_WIDTH)
-        .h_full()
-        .pt(TOOLBAR_HEIGHT)
-        .px(10.0)
-        .gap(4.0)
-        .fill(k.c.layer_01)
-        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_muted)
-        .child(all_sessions)
-}
-
-fn toolbar(k: &Kit) -> El {
+fn toolbar(s: &Ui, k: &Kit) -> El {
     let create = IconButton::new(&PLUS_CIRCLE)
         .variant(IconButtonVariant::Ghost)
         .label("Add session")
@@ -110,12 +99,22 @@ fn toolbar(k: &Kit) -> El {
         .on_press(super::settings_dialog::open)
         .build(k)
         .key("btn-settings");
+    // Syncs the online integrations (F45-D14). Disabled while no integration is online.
+    let sync = IconButton::new(&SYNC)
+        .variant(IconButtonVariant::Ghost)
+        .label("Sync integrations")
+        .disabled(!s.can_sync_all())
+        .on_press(|s: &mut Ui| s.sync_all())
+        .build(k)
+        .key("btn-sync-all");
     row()
         .w_full()
         .h(TOOLBAR_HEIGHT)
         .px(16.0)
+        .gap(4.0)
         .center_y()
         .child(create)
+        .child(sync)
         .child(el().grow(1.0))
         .child(settings)
 }
@@ -133,16 +132,38 @@ fn empty_state(k: &Kit) -> El {
                 .color(k.c.text_muted),
         )
         .child(
-            Button::new("Add session")
-                .on_press(super::type_chooser::open)
-                .build(k)
-                .key("btn-empty-add-session"),
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new("Add session")
+                        .on_press(super::type_chooser::open)
+                        .build(k)
+                        .key("btn-empty-add-session"),
+                )
+                .child(
+                    Button::new("Add AWS SSO integration")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(super::integration_dialog::open)
+                        .build(k)
+                        .key("btn-empty-add-integration"),
+                ),
         )
 }
 
-/// Active sessions first, then the others. Each group in name order.
-fn sorted(ws: &Workspace) -> Vec<&Session> {
-    let mut sessions: Vec<&Session> = ws.sessions.iter().collect();
+/// The sessions that the filter lets through (all, or the SSO Role sessions of one
+/// integration and the chained sessions below them at each depth): active sessions first,
+/// then the others. Each group in name order.
+fn sorted(ws: &Workspace, filter: Option<IntegrationId>) -> Vec<&Session> {
+    let shown: Option<HashSet<SessionId>> = filter.map(|id| {
+        let roots = ws.sessions_of(id);
+        let below = roots.iter().flat_map(|root| ws.descendants(*root));
+        roots.iter().copied().chain(below).collect()
+    });
+    let mut sessions: Vec<&Session> = ws
+        .sessions
+        .iter()
+        .filter(|s| shown.as_ref().is_none_or(|ids| ids.contains(&s.id)))
+        .collect();
     sessions.sort_by(|a, b| {
         let not_active = |s: &Session| s.status != SessionStatus::Active;
         (not_active(a), &a.name).cmp(&(not_active(b), &b.name))
@@ -169,7 +190,7 @@ fn table(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(el().w(MENU_BUTTON_WIDTH))
         .child(el().w(STATUS_WIDTH));
     let mut rows = col().w_full();
-    for session in sorted(ws) {
+    for session in sorted(ws, s.filter()) {
         let menu = super::row_menu::build(s, session, k, layer);
         rows = rows.child(session_row(ws, session, menu, k));
     }
@@ -232,7 +253,13 @@ fn session_row(ws: &Workspace, s: &Session, menu: El, k: &Kit) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
         .child(row().grow(1.0).min_w(SESSION_MIN_WIDTH).child(name))
-        .child(el().w(ROLE_WIDTH))
+        .child(row().w(ROLE_WIDTH).children(role_name(&s.kind).map(|role| {
+            text(role.to_string())
+                .key(format!("cell-role-{id}"))
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .truncate()
+        })))
         .child(row().w(PROVIDER_WIDTH).child(provider))
         .child(
             row().w(PROFILE_WIDTH).child(
@@ -253,18 +280,31 @@ fn session_row(ws: &Workspace, s: &Session, menu: El, k: &Kit) -> El {
         )
 }
 
+/// The role name of the Role column (F45-D17): the role of an SSO Role session, the last part of
+/// the role ARN of a chained session, nothing for an IAM User.
+fn role_name(kind: &SessionKind) -> Option<&str> {
+    match kind {
+        SessionKind::IamUser { .. } => None,
+        SessionKind::IamRoleChained { role_arn, .. } => role_arn.rsplit_once('/').map(|(_, n)| n),
+        SessionKind::SsoRole { role_name, .. } => Some(role_name),
+    }
+}
+
 fn provider_label(kind: &SessionKind) -> &'static str {
     match kind {
         SessionKind::IamUser { .. } => "IAM User",
         SessionKind::IamRoleChained { .. } => "IAM Role Chained",
+        SessionKind::SsoRole { .. } => "AWS Single Sign-On",
     }
 }
 
-/// Leapp's chip colour of each provider: IAM User orange, IAM Role Chained purple.
+/// Leapp's chip colour of each provider: IAM User orange, IAM Role Chained purple, AWS Single
+/// Sign-On red.
 fn provider_color(kind: &SessionKind) -> Color {
     match kind {
         SessionKind::IamUser { .. } => orange(),
         SessionKind::IamRoleChained { .. } => super::chained_dialog::purple(),
+        SessionKind::SsoRole { .. } => oklch(0.6, 0.2, 25.0),
     }
 }
 

@@ -7,11 +7,13 @@ use std::future::Future;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use fake_aws::FakeAws;
+use fake_aws::{FakeAccount, FakeAws};
 use jiff::Timestamp;
-use leapp_app::{Bridge, Ui, UiPrompter};
-use leapp_core::SessionId;
-use leapp_core::{Clock, Config, Error, Leapp, MemoryStore, NewIamUser, SecretStore};
+use leapp_app::{Bridge, Msg, Ui, UiPrompter};
+use leapp_core::{
+    Clock, Config, Error, IntegrationId, Leapp, MemoryStore, NewIamUser, NewIntegration,
+    RecordingOpener, SecretStore, SessionId, SessionKind, Sleeper,
+};
 use rune::clipboard::MemoryClipboard;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use tempfile::TempDir;
@@ -31,6 +33,8 @@ pub struct AppHarness {
     pub leapp: Arc<Leapp>,
     /// The clock of the `Leapp`. It moves only when a test advances it.
     pub clock: Arc<ManualClock>,
+    /// The opener of the `Leapp`: it records each URL and opens no browser.
+    pub opener: Arc<RecordingOpener>,
     /// A clone of the Ui's bridge, so tests can send messages.
     pub bridge: Bridge,
     pub rt: Runtime<Ui>,
@@ -60,7 +64,12 @@ impl AppHarness {
         let clock = Arc::new(ManualClock::default());
         let mut config = Config::new(home.path().to_path_buf(), store.clone(), prompter);
         config.endpoints.sts = Some(fake.url());
+        config.endpoints.sso = Some(fake.url());
+        config.endpoints.sso_oidc = Some(fake.url());
         config.clock = clock.clone();
+        let opener = Arc::new(RecordingOpener::default());
+        config.opener = opener.clone();
+        config.sleeper = Arc::new(ShortSleeper);
         let leapp = Arc::new(Leapp::open(config).unwrap());
         let out = before(&leapp);
 
@@ -76,6 +85,7 @@ impl AppHarness {
             store,
             leapp,
             clock,
+            opener,
             bridge,
             rt,
             clipboard,
@@ -199,6 +209,25 @@ impl AppHarness {
         self.tap("btn-type-iam-role-chained");
     }
 
+    /// Opens the add-integration form: "Add session", then the AWS Single Sign-On type.
+    pub fn open_integration_form(&mut self) {
+        self.tap("btn-create");
+        self.tap("btn-type-aws-sso");
+    }
+
+    /// Opens the `⋯` menu of the integration `id` in the sidebar, then taps its item whose text
+    /// is `label`.
+    pub fn tap_integration_menu_item(&mut self, id: IntegrationId, label: &str) {
+        self.tap(&format!("integration-menu-{id}"));
+        let prefix = format!("imenu-{id}-item");
+        let key = self
+            .keys_with_prefix(&prefix)
+            .into_iter()
+            .find(|k| self.text_of(k).as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("no menu item {label:?} under {prefix:?}"));
+        self.tap(&key);
+    }
+
     /// A secondary press (right-click) on the element `key`.
     pub fn secondary_tap(&mut self, key: &str) {
         let (x, y) = self
@@ -258,6 +287,22 @@ impl AppHarness {
             .iter()
             .filter(|e| e.path.starts_with(&prefix))
             .find_map(|e| e.text.clone())
+    }
+
+    /// True if the element `key`, or an element inside it, shows exactly `text`.
+    pub fn shows(&self, key: &str, text: &str) -> bool {
+        let elements = self.rt.elements();
+        let Some(el) = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        else {
+            return false;
+        };
+        let prefix = format!("{}/", el.path);
+        elements
+            .iter()
+            .filter(|e| !e.exiting && (e.path == el.path || e.path.starts_with(&prefix)))
+            .any(|e| e.text.as_deref() == Some(text))
     }
 
     /// True if a shown text element has exactly `text`.
@@ -368,6 +413,65 @@ pub fn mfa_iam_user(name: &str, profile: &str) -> NewIamUser {
 
 pub const MFA_DEVICE: &str = "arn:aws:iam::123456789012:mfa/dev";
 
+/// Two accounts with two roles each: 4 sessions after a sync.
+pub fn two_accounts() -> Vec<FakeAccount> {
+    vec![
+        FakeAccount::new(
+            "111111111111",
+            "prod",
+            "prod@example.com",
+            &["Admin", "ReadOnly"],
+        ),
+        FakeAccount::new(
+            "222222222222",
+            "dev",
+            "dev@example.com",
+            &["Admin", "Deploy"],
+        ),
+    ]
+}
+
+/// Creates the integration `my-org` through core, then taps `Log in and sync` in its menu and
+/// waits for its 4 rows (see [`synced_integration`]).
+pub fn synced_my_org(h: &mut AppHarness) -> IntegrationId {
+    synced_integration(h, "my-org")
+}
+
+/// Creates the integration `alias` (portal `https://<alias>.awsapps.com/start`, region
+/// `eu-west-1`) through core, then taps `Log in and sync` in its menu and waits for its 4 rows
+/// ([`two_accounts`]). The fake gives the token at the first poll, so the device-code dialog
+/// needs no answer. The harness clock does not move.
+pub fn synced_integration(h: &mut AppHarness, alias: &str) -> IntegrationId {
+    h.fake.set_sso_accounts(two_accounts());
+    let id = h
+        .leapp
+        .create_integration(NewIntegration {
+            alias: alias.to_string(),
+            portal_url: format!("https://{alias}.awsapps.com/start"),
+            portal_region: "eu-west-1".to_string(),
+            session_region: None,
+        })
+        .unwrap();
+    h.bridge.send(Msg::Refreshed);
+    h.settle_with(|h| h.has(&format!("nav-integration-{id}")));
+    h.tap_integration_menu_item(id, "Log in and sync");
+    h.settle(|ui| ui.workspace().sessions_of(id).len() == 4 && ui.pending_question_count() == 0);
+    id
+}
+
+/// The SSO Role session of `account` and `role`.
+pub fn sso_session(ui: &Ui, account: &str, role: &str) -> SessionId {
+    ui.workspace()
+        .sessions
+        .iter()
+        .find(|s| {
+            matches!(&s.kind, SessionKind::SsoRole { account_id, role_name, .. }
+                if account_id == account && role_name == role)
+        })
+        .unwrap_or_else(|| panic!("no session for {account} {role}"))
+        .id
+}
+
 /// A clock that starts at the real time and moves only when a test advances it.
 pub struct ManualClock(Mutex<Timestamp>);
 
@@ -387,6 +491,17 @@ impl ManualClock {
 impl Clock for ManualClock {
     fn now(&self) -> Timestamp {
         *self.0.lock().unwrap()
+    }
+}
+
+/// A `Sleeper` that waits for real, but at most 10 ms, so that the device-code login of a test
+/// polls fast.
+pub struct ShortSleeper;
+
+#[async_trait::async_trait]
+impl Sleeper for ShortSleeper {
+    async fn sleep(&self, d: Duration) {
+        tokio::time::sleep(d.min(Duration::from_millis(10))).await;
     }
 }
 

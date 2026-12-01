@@ -144,7 +144,41 @@ Deferred by the F3 reviews and the final review (open unless marked done):
 
 ## F4 (AWS SSO)
 
-- Empty state: "Add AWS SSO integration" button.
+- Done (`71b6c2c2`, test `the_empty_state_offers_an_integration` in
+  `crates/leapp-app/tests/integrations.rs`): the empty state has an "Add AWS SSO integration"
+  button (`btn-empty-add-integration`).
+
+## F4 and F5 (AWS SSO integrations, set region for all sessions)
+
+F4 and F5 are complete and merged to `master` on 2026-12-01. The owner's manual check with the
+real work account is still open. Deferred by the plan and the task reviews (open unless marked
+done):
+
+- Portal URL redirects (F45-D11): the portal URL is used as typed (trimmed). Base spec 11.4 step 1
+  (follow redirects) needs an HTTP client crate. The AWS CLI also uses the start URL as typed.
+- The device-code question waits in the question queue: if an overwrite or MFA question is in
+  front of it, the dialog with the code shows only after the user answers that question. The
+  browser opens at once, so the user can see a code in the browser that the app does not show
+  yet.
+- `sync_all` (and the toolbar [⟳]) syncs the integrations one after another, not in parallel.
+- `btn-sync-all` can stay enabled after the token of the last online integration expires. A tap
+  then does nothing, and no message tells the user why.
+- The delete-integration confirm stays open if the integration goes away by other means (for
+  example, a delete from another path). "Yes" then asks core to delete an integration that is
+  gone.
+- A logout stops only the `Active` sessions. An SSO or chained session that is `Pending` (its start
+  runs) during the logout is not stopped. A chained start that ends after the logout can stay
+  `Active` until its next refresh, which then needs a new login.
+- The first browser open of a login ignores an opener error: the dialog shows, but no browser
+  opens and no message tells the user. "Open browser again" shows the error.
+- A `CreateToken` error that is not `authorization_pending` or `slow_down` shows as
+  `AWS SSO login timed out. Log in again.`: the cause is lost (log it in F8).
+- If the workspace save of a 401 token forget fails, the dot stays green until the next save or
+  restart (the token is already deleted, so the next action logs in).
+- If a sync deletes some sessions and then another delete fails, the error shows, and the
+  `removed` and `kept_back` counts of that sync are lost.
+- Very unlikely race: a token that enters its last 60 s between the online check of `sync_all`
+  and the token read gives a browser login from the toolbar sync (F45-D14 says no login there).
 
 ## F8 (menu bar, notifications, logging)
 
@@ -158,6 +192,9 @@ Deferred by the F3 reviews and the final review (open unless marked done):
 - AWS error text in the toast can be long and technical.
 - One MFA question blocks the whole refresh tick: the other due sessions are not refreshed until
   the user answers. For F8 or F3: refresh the MFA sessions last, or give the question a timeout.
+- The same for an AWS SSO login in a refresh tick: a refresh or a chained parent that gets a 401
+  logs in again (F45-D9), and the tick waits for the browser login (up to its device-code expiry).
+  Fix it together with the MFA item.
 
 ## F9 (packaging, hardening)
 

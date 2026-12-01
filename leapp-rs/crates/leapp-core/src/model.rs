@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub type SessionId = Uuid;
+pub type IntegrationId = Uuid;
 
 pub const WORKSPACE_VERSION: u32 = 1;
 pub const DEFAULT_PROFILE: &str = "default";
@@ -19,6 +20,35 @@ pub struct Workspace {
     /// Missing in files from F0 and F1: the defaults.
     #[serde(default)]
     pub settings: Settings,
+    /// The AWS SSO integrations. Missing in files from F0 to F3.
+    #[serde(default)]
+    pub integrations: Vec<Integration>,
+}
+
+/// An AWS SSO integration (spec 11.4): one AWS access portal. It holds no secrets; the access
+/// token is in the secret store only, under `sso-token-<id>`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Integration {
+    pub id: IntegrationId,
+    pub alias: String,
+    /// The start URL of the portal, as the user typed it (trimmed).
+    pub portal_url: String,
+    /// The region of IAM Identity Center: the SSO and SSO-OIDC calls go there.
+    pub portal_region: String,
+    /// The region of new sessions that a sync adds. `None`: the default region.
+    #[serde(default)]
+    pub session_region: Option<String>,
+    /// When the access token in the secret store ends. `None`: no login.
+    #[serde(default)]
+    pub access_token_expiration: Option<Timestamp>,
+}
+
+impl Integration {
+    /// Whether the access token is usable at `now`: more than `SSO_TOKEN_MARGIN` is left. This
+    /// is the rule of a sync (F45-D13), so an online integration syncs with no login.
+    pub fn is_online(&self, now: Timestamp) -> bool {
+        crate::sso::token_is_usable(self.access_token_expiration, now)
+    }
 }
 
 /// The app settings that are saved in `workspace.json`.
@@ -50,11 +80,27 @@ impl Workspace {
             }],
             managed_profiles: BTreeMap::new(),
             settings: Settings::default(),
+            integrations: Vec::new(),
         }
     }
 
     pub fn session(&self, id: SessionId) -> Option<&Session> {
         self.sessions.iter().find(|s| s.id == id)
+    }
+
+    pub fn integration(&self, id: IntegrationId) -> Option<&Integration> {
+        self.integrations.iter().find(|i| i.id == id)
+    }
+
+    /// The SSO Role sessions of the integration `id`, in workspace order.
+    pub fn sessions_of(&self, id: IntegrationId) -> Vec<SessionId> {
+        self.sessions
+            .iter()
+            .filter(|s| {
+                matches!(&s.kind, SessionKind::SsoRole { integration_id, .. } if *integration_id == id)
+            })
+            .map(|s| s.id)
+            .collect()
     }
 
     /// All chained sessions below `id`, at any depth, each one time, without `id`. The order is
@@ -122,17 +168,27 @@ pub enum SessionKind {
         role_session_name: Option<String>,
         external_id: Option<String>,
     },
+    /// A role of an AWS account that an SSO integration gives (spec 11.3). A sync adds it.
+    SsoRole {
+        /// Leapp's format: `arn:aws:iam::<account id>/<role name>`.
+        role_arn: String,
+        account_id: String,
+        role_name: String,
+        integration_id: IntegrationId,
+        email: String,
+    },
 }
 
 impl Session {
     /// The AWS account number: the one fetched for an IAM User, the one in the role ARN of a
-    /// chained session (F23-R10).
+    /// chained session (F23-R10), the account of an SSO Role session.
     pub fn account(&self) -> Option<String> {
         match &self.kind {
             SessionKind::IamUser { account, .. } => account.clone(),
             SessionKind::IamRoleChained { role_arn, .. } => {
                 role_arn_account(role_arn).map(str::to_string)
             }
+            SessionKind::SsoRole { account_id, .. } => Some(account_id.clone()),
         }
     }
 }
@@ -218,6 +274,36 @@ pub struct NewIamRoleChained {
     pub external_id: Option<String>,
     pub profile_name: String,
     pub region: String,
+}
+
+/// A new AWS SSO integration. It holds no secrets.
+#[derive(Clone, Debug)]
+pub struct NewIntegration {
+    pub alias: String,
+    /// Must start with `https://` or `http://` and have a host. It is trimmed.
+    pub portal_url: String,
+    /// One of `regions::REGIONS`.
+    pub portal_region: String,
+    /// The region of new sessions that a sync adds. `None` or empty after trim: not set (new
+    /// sessions get the default region). Else one of `regions::REGIONS`. It changes no session
+    /// that is there already (design 4.1).
+    pub session_region: Option<String>,
+}
+
+/// New values for an AWS SSO integration: the fields of `NewIntegration`. A change of
+/// `portal_url` or `portal_region` ends the login (F45-D4). A change or a clear of
+/// `session_region` changes no session. It holds no secrets.
+#[derive(Clone, Debug)]
+pub struct IntegrationUpdate {
+    pub alias: String,
+    /// Must start with `https://` or `http://` and have a host. It is trimmed.
+    pub portal_url: String,
+    /// One of `regions::REGIONS`.
+    pub portal_region: String,
+    /// The region of new sessions that a sync adds. `None` or empty after trim: not set (new
+    /// sessions get the default region). Else one of `regions::REGIONS`. It changes no session
+    /// that is there already (design 4.1).
+    pub session_region: Option<String>,
 }
 
 /// New values for an IAM User session. A key field that is `None` or empty after trim keeps the

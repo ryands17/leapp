@@ -104,7 +104,14 @@ impl FieldErrors {
                 Field::Profile => &mut errors.profile,
                 Field::Region => &mut errors.region,
                 // The IAM User fields are not in this form.
-                Field::AccessKeyId | Field::SecretAccessKey | Field::MfaDevice => &mut errors.form,
+                // The IAM User and integration fields are not in this form.
+                Field::AccessKeyId
+                | Field::SecretAccessKey
+                | Field::MfaDevice
+                | Field::Alias
+                | Field::PortalUrl
+                | Field::PortalRegion
+                | Field::SessionRegion => &mut errors.form,
             },
             _ => &mut errors.form,
         };
@@ -193,7 +200,15 @@ pub(crate) fn parent_options(ws: &Workspace, edited: Option<SessionId>) -> Vec<C
     ws.sessions
         .iter()
         .filter(|s| !excluded.contains(&s.id))
-        .map(|s| ComboboxOption::new(s.id.to_string(), s.name.as_str()))
+        .map(|s| match &s.kind {
+            // Roles of one account have the same name (F45-D17): `<account name> (<role name>)`.
+            SessionKind::SsoRole { role_name, .. } => {
+                ComboboxOption::new(s.id.to_string(), format!("{} ({role_name})", s.name))
+            }
+            SessionKind::IamUser { .. } | SessionKind::IamRoleChained { .. } => {
+                ComboboxOption::new(s.id.to_string(), s.name.as_str())
+            }
+        })
         .collect()
 }
 
@@ -279,11 +294,7 @@ fn submit(s: &mut Ui, _tx: &mut Tx) {
     let bridge = s.bridge.clone();
     // Always send a result, also if the task panics: else the form stays locked.
     s.rt.spawn(async move {
-        let result = task.await.unwrap_or_else(|_| {
-            Err(Error::Io(std::io::Error::other(
-                "the save stopped unexpectedly; try again",
-            )))
-        });
+        let result = crate::task_result(task, "save").await;
         bridge.send(Msg::ChainedDone { token, result });
     });
 }

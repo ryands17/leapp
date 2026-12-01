@@ -9,7 +9,9 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use leapp_core::{Leapp, NewIamUser, SessionId, SessionKind, SessionStatus, Workspace};
+use leapp_core::{
+    DeviceCode, IntegrationId, Leapp, NewIamUser, SessionId, SessionKind, SessionStatus, Workspace,
+};
 use rune::{AppSpec, Cx, El, PointerPress, TextEdit, Tx, Waker};
 use rune_kit::{Kit, root};
 use tokio::sync::oneshot;
@@ -20,7 +22,7 @@ pub use views::chained_dialog::ChainedForm;
 pub use views::create_dialog::{CreateForm, FormMode};
 
 /// A question from core that waits for the user's answer. Dropping it without an answer means
-/// no (overwrite) or cancel (MFA).
+/// no (overwrite) or cancel (MFA and device code).
 enum Question {
     /// Can core overwrite the user's named profile?
     Overwrite {
@@ -31,6 +33,14 @@ enum Question {
     Mfa {
         session: String,
         reply: oneshot::Sender<Option<String>>,
+    },
+    /// The device code of an AWS SSO login, with the number `token` of the question. A send on
+    /// `reply` cancels the login. Core removes the question when the login ends
+    /// ([`Msg::DeviceCodeClosed`]).
+    DeviceCode {
+        token: u64,
+        code: DeviceCode,
+        reply: oneshot::Sender<()>,
     },
 }
 
@@ -86,6 +96,14 @@ pub struct Ui {
     choosing_type: bool,
     /// The IAM Role Chained form.
     chained: ChainedForm,
+    /// The add-integration form.
+    integration: views::integration_dialog::IntegrationForm,
+    /// The integration whose `⋯` menu in the sidebar is open, if any.
+    integration_menu: Option<IntegrationId>,
+    /// The integration whose SSO sessions the table shows. `None`: all sessions.
+    filter: Option<IntegrationId>,
+    /// The open delete confirm of an integration, if any.
+    delete_integration: Option<views::integration_menu::DeleteIntegrationAsk>,
     /// Questions from core, oldest first. A dialog shows the first one.
     questions: VecDeque<Question>,
     /// The clock of `poll` when the first question came to the front. `None` until the next
@@ -107,6 +125,13 @@ pub struct Ui {
     change: views::change_dialogs::ChangeState,
     /// The Settings dialog.
     settings: views::settings_dialog::SettingsState,
+    /// The "Set region for all sessions…" dialog.
+    set_region: views::set_region_dialog::SetRegionState,
+    /// The integrations that a sync of the UI syncs now, or will sync in this run of the
+    /// toolbar. A tap on a sync of one of them starts no second sync.
+    syncing: HashSet<IntegrationId>,
+    /// The line of the status bar.
+    status: views::status_bar::StatusLine,
     /// The background refresh loop. `on_close` stops it.
     refresh_loop: Option<tokio::task::AbortHandle>,
 }
@@ -124,6 +149,10 @@ impl Ui {
             create: CreateForm::default(),
             choosing_type: false,
             chained: ChainedForm::default(),
+            integration: Default::default(),
+            integration_menu: None,
+            filter: None,
+            delete_integration: None,
             questions: VecDeque::new(),
             question_since: None,
             question_armed: false,
@@ -133,6 +162,9 @@ impl Ui {
             delete: None,
             change: Default::default(),
             settings: Default::default(),
+            set_region: Default::default(),
+            syncing: HashSet::new(),
+            status: Default::default(),
             refresh_loop: None,
         }
     }
@@ -164,12 +196,13 @@ impl Ui {
 
     /// Opens the form of the type of session `id` in edit mode, filled from the workspace: the
     /// IAM User form (its key fields stay empty) or the IAM Role Chained form. Ignored while a
-    /// save of that form runs, or if the session is gone.
+    /// save of that form runs, if the session is gone, or for an SSO Role session.
     pub fn open_edit(&mut self, id: SessionId) {
         match self.ws.session(id).map(|s| &s.kind) {
             Some(SessionKind::IamUser { .. }) => views::create_dialog::open_edit(self, id),
             Some(SessionKind::IamRoleChained { .. }) => views::chained_dialog::open_edit(self, id),
-            None => {}
+            // A sync makes SSO Role sessions; they have no edit form.
+            Some(SessionKind::SsoRole { .. }) | None => {}
         }
     }
 
@@ -185,6 +218,14 @@ impl Ui {
     pub fn pending_mfa(&self) -> Option<&str> {
         match self.questions.front() {
             Some(Question::Mfa { session, .. }) => Some(session),
+            _ => None,
+        }
+    }
+
+    /// The device code that the dialog shows now, if any.
+    pub fn pending_device_code(&self) -> Option<&DeviceCode> {
+        match self.questions.front() {
+            Some(Question::DeviceCode { code, .. }) => Some(code),
             _ => None,
         }
     }
@@ -284,7 +325,10 @@ impl Ui {
                 let task = self.rt.spawn(async move { leapp.start(id).await });
                 // Always send `StartDone`, also if the task panics: else the row stays Pending.
                 self.rt.spawn(async move {
-                    let error = start_result(task).await.err().map(|e| e.to_string());
+                    let error = task_result(task, "start")
+                        .await
+                        .err()
+                        .map(|e| e.to_string());
                     bridge.send(Msg::StartDone { id, error });
                 });
             }
@@ -369,6 +413,13 @@ impl Ui {
     fn refresh(&mut self) {
         self.ws = self.leapp.workspace();
         self.mark_starting();
+        // A deleted integration shows all sessions again.
+        if self
+            .filter
+            .is_some_and(|id| self.ws.integration(id).is_none())
+        {
+            self.filter = None;
+        }
     }
 }
 
@@ -379,22 +430,29 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     views::type_chooser::build(s, &k, &mut layer);
     views::create_dialog::build(s, &k, &mut layer);
     views::chained_dialog::build(s, &k, &mut layer);
+    views::integration_dialog::build(s, &k, &mut layer);
     views::change_dialogs::build(s, &k, &mut layer);
+    views::set_region_dialog::build(s, &k, &mut layer);
     views::delete_dialog::build(s, &k, &mut layer);
+    views::delete_dialog::build_integration(s, &k, &mut layer);
     views::settings_dialog::build(s, &k, &mut layer);
     views::overwrite_dialog::build(s, &k, &mut layer);
     views::mfa_dialog::build(s, &k, &mut layer);
+    views::device_code_dialog::build(s, &k, &mut layer);
     root(main, layer)
 }
 
-/// The result of the start task. A task that panics or is cancelled gives an error.
-async fn start_result(
-    task: tokio::task::JoinHandle<leapp_core::Result<()>>,
-) -> leapp_core::Result<()> {
+/// The result of the core `task` of the operation `what` (such as `save`). A task that panics
+/// or is cancelled gives the error "the <what> stopped unexpectedly; try again". The caller
+/// sends the result to the UI, so that the UI never waits for a task that is gone.
+pub(crate) async fn task_result<T>(
+    task: tokio::task::JoinHandle<leapp_core::Result<T>>,
+    what: &'static str,
+) -> leapp_core::Result<T> {
     task.await.unwrap_or_else(|_| {
-        Err(leapp_core::Error::Io(std::io::Error::other(
-            "the start stopped unexpectedly; try again",
-        )))
+        Err(leapp_core::Error::Io(std::io::Error::other(format!(
+            "the {what} stopped unexpectedly; try again"
+        ))))
     })
 }
 
@@ -416,6 +474,23 @@ pub fn poll(s: &mut Ui, t: f64, tx: &mut Tx) -> bool {
             Msg::AskMfa { session, reply } => {
                 s.questions.push_back(Question::Mfa { session, reply });
             }
+            Msg::DeviceCode { token, code, reply } => {
+                s.questions
+                    .push_back(Question::DeviceCode { token, code, reply });
+            }
+            Msg::DeviceCodeClosed { token } => s.close_device_code(token),
+            Msg::IntegrationDone { token, result } => {
+                views::integration_dialog::done(s, token, result);
+                // The new integration shows in the sidebar.
+                s.refresh();
+            }
+            Msg::SetRegionDone { token, result } => {
+                views::set_region_dialog::done(s, token, result);
+                // The rows show the new region; a failed restart keeps the change.
+                s.refresh();
+            }
+            Msg::SyncProgress { alias, done, total } => s.status.progress(&alias, done, total),
+            Msg::SyncDone { ids, results } => s.sync_done(&ids, results, t),
             Msg::StartDone { id, error } => {
                 s.starting.remove(&id);
                 if let Some(message) = error {
@@ -476,6 +551,8 @@ pub fn poll(s: &mut Ui, t: f64, tx: &mut Tx) -> bool {
     if let Some(ask) = s.settings.delete.as_mut().filter(|d| !d.armed) {
         changed |= arm(&mut ask.since, &mut ask.armed, t, tx);
     }
+    changed |= s.arm_delete_integration(t, tx);
+    changed |= s.status.expire(t, tx);
     if s.error.is_some() {
         let since = *s.error_since.get_or_insert(t);
         let left = TOAST_SECONDS - (t - since);
@@ -564,7 +641,103 @@ const SCENES: &[Scene] = &[
     ("settings-profiles", settings_profiles),
     ("chained-dialog", chained_dialog),
     ("choose-type", views::type_chooser::open),
+    ("integration-dialog", views::integration_dialog::open),
+    ("device-code", device_code),
+    ("sso-sessions", sso_sessions),
+    ("set-region-all", set_region_all),
 ];
+
+/// Creates the integration `my-org` through core and shows it in the sidebar. Returns its ID,
+/// or `None` if core refuses it (the toast shows why).
+fn my_org(s: &mut Ui) -> Option<IntegrationId> {
+    let created = s.leapp.create_integration(leapp_core::NewIntegration {
+        alias: "my-org".into(),
+        portal_url: "https://my-org.awsapps.com/start".into(),
+        portal_region: "eu-west-1".into(),
+        session_region: None,
+    });
+    s.refresh();
+    match created {
+        Ok(id) => Some(id),
+        Err(e) => {
+            s.show_error(e.to_string());
+            None
+        }
+    }
+}
+
+/// The integration `my-org`, online, with 4 SSO Role sessions (2 accounts with 2 roles each) and
+/// the result of its sync in the status bar. A sync needs AWS, so the scene puts the integration
+/// state and the sessions only in the workspace copy of the UI; core does not know them.
+fn sso_sessions(s: &mut Ui) {
+    let Some(id) = my_org(s) else {
+        return;
+    };
+    // `sync_done` reads the workspace of core again: call it before the changes below.
+    let report = leapp_core::SyncReport {
+        added: 4,
+        removed: 0,
+        kept_back: 0,
+    };
+    s.sync_done(&[id], vec![("my-org".into(), Ok(report))], 0.0);
+    let now = s.leapp.now();
+    if let Some(integration) = s.ws.integrations.iter_mut().find(|i| i.id == id) {
+        integration.access_token_expiration = now.checked_add(Duration::from_secs(8 * 3600)).ok();
+    }
+    let profile_id = s.ws.profiles[0].id;
+    let region = s.ws.settings.default_region.clone();
+    let accounts = [
+        ("111111111111", "prod", "Admin"),
+        ("111111111111", "prod", "ReadOnly"),
+        ("222222222222", "dev", "Admin"),
+        ("222222222222", "dev", "Deploy"),
+    ];
+    for (account_id, account, role) in accounts {
+        s.ws.sessions.push(leapp_core::Session {
+            id: uuid::Uuid::new_v4(),
+            name: account.into(),
+            region: region.clone(),
+            profile_id,
+            status: SessionStatus::Inactive,
+            start_time: None,
+            session_token_expiration: None,
+            kind: SessionKind::SsoRole {
+                role_arn: format!("arn:aws:iam::{account_id}/{role}"),
+                account_id: account_id.into(),
+                role_name: role.into(),
+                integration_id: id,
+                email: format!("{account}@example.com"),
+            },
+        });
+    }
+}
+
+/// The "Set region for all sessions…" dialog of `my-org`, on top of [`sso_sessions`].
+fn set_region_all(s: &mut Ui) {
+    sso_sessions(s);
+    if let Some(id) = s.ws.integrations.first().map(|i| i.id) {
+        views::set_region_dialog::open(s, id);
+    }
+}
+
+/// The integration `my-org` in the sidebar, and the device-code dialog of its login. No login
+/// runs: the question has no task behind it, and nothing reads its reply.
+fn device_code(s: &mut Ui) {
+    if my_org(s).is_none() {
+        return;
+    }
+    let (reply, _answer) = oneshot::channel();
+    s.questions.push_back(Question::DeviceCode {
+        token: 0,
+        code: DeviceCode {
+            integration_alias: "my-org".into(),
+            user_code: "ABCD-EFGH".into(),
+            verification_uri_complete:
+                "https://device.sso.eu-west-1.amazonaws.com/?user_code=ABCD-EFGH".into(),
+        },
+        reply,
+    });
+}
 
 /// The Settings dialog on the Profiles tab, with two named profiles besides `default`.
 fn settings_profiles(s: &mut Ui) {
@@ -608,8 +781,8 @@ pub fn on_close(s: &mut Ui, tx: &mut Tx) {
         refresh_loop.abort();
     }
     // Drop the open questions, and the ones still in the bridge: their tasks get no (overwrite)
-    // or cancel (MFA) and end, so no start waits for a dialog that is gone. A `Refreshed` or
-    // `Failed` message in the bridge is lost too: the app quits now.
+    // or cancel (MFA and device code) and end, so no start waits for a dialog that is gone. A
+    // `Refreshed` or `Failed` message in the bridge is lost too: the app quits now.
     drop(s.bridge.drain());
     s.questions.clear();
     s.question_since = None;
@@ -640,14 +813,22 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_panicking_start_gives_an_error() {
+    async fn a_panicking_task_gives_an_error() {
         let task = tokio::spawn(async { panic!("the core call panics") });
-        let err = start_result(task).await.expect_err("an error");
+        let err: leapp_core::Error = task_result::<()>(task, "start")
+            .await
+            .expect_err("an error");
         assert_eq!(err.to_string(), "the start stopped unexpectedly; try again");
     }
 
     #[tokio::test]
-    async fn a_finished_start_keeps_its_result() {
-        assert!(start_result(tokio::spawn(async { Ok(()) })).await.is_ok());
+    async fn a_finished_task_keeps_its_result() {
+        let task = tokio::spawn(async { Ok(()) });
+        assert!(task_result(task, "start").await.is_ok());
+        let task = tokio::spawn(async { Err(leapp_core::Error::Closing) });
+        assert!(matches!(
+            task_result::<()>(task, "save").await,
+            Err(leapp_core::Error::Closing)
+        ));
     }
 }

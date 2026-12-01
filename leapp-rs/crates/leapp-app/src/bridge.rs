@@ -1,10 +1,11 @@
 //! Messages from background tasks to the UI thread.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use leapp_core::Prompter;
+use leapp_core::{DeviceCode, Error, IntegrationId, Prompter, SyncReport};
 use rune::Waker;
 use tokio::sync::oneshot;
 
@@ -48,6 +49,39 @@ pub enum Msg {
     AskMfa {
         session: String,
         reply: oneshot::Sender<Option<String>>,
+    },
+    /// Core shows the device code of an AWS SSO login. The question has the number `token`. The
+    /// user cancels with a send on `reply`; a drop of `reply` also ends the question.
+    DeviceCode {
+        token: u64,
+        code: DeviceCode,
+        reply: oneshot::Sender<()>,
+    },
+    /// The login of the device-code question `token` ended. `poll` removes the question.
+    DeviceCodeClosed { token: u64 },
+    /// The create or edit of the integration form that it sent with `token` ended.
+    IntegrationDone {
+        token: u64,
+        result: Result<(), Error>,
+    },
+    /// The "Set region for all sessions…" save that its dialog sent with `token` ended.
+    SetRegionDone {
+        token: u64,
+        result: Result<(), Error>,
+    },
+    /// The sync of the integration `alias` got the roles of `done` of its `total` accounts.
+    SyncProgress {
+        alias: String,
+        done: usize,
+        total: usize,
+    },
+    /// A sync of the integrations `ids` ended: one tap of a sync (the toolbar or the
+    /// integration menu). `results` has the result of each synced integration, with its
+    /// alias, in sync order. An integration of `ids` with no result was not synced (it went
+    /// offline before its turn).
+    SyncDone {
+        ids: Vec<IntegrationId>,
+        results: Vec<(String, Result<SyncReport, Error>)>,
     },
 }
 
@@ -102,11 +136,30 @@ impl Default for Bridge {
 /// A [`Prompter`] that asks the user through the UI.
 pub struct UiPrompter {
     bridge: Bridge,
+    /// The number of the next device-code question.
+    next_token: AtomicU64,
 }
 
 impl UiPrompter {
     pub fn new(bridge: Bridge) -> Self {
-        UiPrompter { bridge }
+        UiPrompter {
+            bridge,
+            next_token: AtomicU64::new(0),
+        }
+    }
+}
+
+/// Sends [`Msg::DeviceCodeClosed`] when it drops: when the question ends for any cause (a
+/// cancel, or core drops the question because the login ended).
+struct CloseOnDrop {
+    bridge: Bridge,
+    token: u64,
+}
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.bridge
+            .send(Msg::DeviceCodeClosed { token: self.token });
     }
 }
 
@@ -132,5 +185,24 @@ impl Prompter for UiPrompter {
             reply,
         });
         answer.await.ok().flatten()
+    }
+
+    /// Sends [`Msg::DeviceCode`] and waits until the user cancels or the UI drops the question.
+    /// When this future ends or core drops it, the guard sends [`Msg::DeviceCodeClosed`], so the
+    /// dialog closes (F45-D8).
+    async fn show_device_code(&self, code: &DeviceCode) {
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
+        let (reply, answer) = oneshot::channel();
+        let _close = CloseOnDrop {
+            bridge: self.bridge.clone(),
+            token,
+        };
+        self.bridge.send(Msg::DeviceCode {
+            token,
+            code: code.clone(),
+            reply,
+        });
+        // A cancel sends `()`; a dropped reply gives an error. Both end the question.
+        let _ = answer.await;
     }
 }

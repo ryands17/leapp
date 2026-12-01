@@ -1,10 +1,10 @@
-//! The first step of "Add session": the user chooses the session type (spec 14.5). F23-R12: only
-//! IAM User and IAM Role Chained; Single Sign-On comes with F4.
+//! The first step of "Add session": the user chooses the session type (spec 14.5): IAM User,
+//! IAM Role Chained, or AWS Single Sign-On, which opens the add-integration dialog.
 
 use rune::{El, col};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 
-use super::{chained_dialog, create_dialog};
+use super::{chained_dialog, create_dialog, integration_dialog};
 use crate::Ui;
 
 const DIALOG_WIDTH: f32 = 360.0;
@@ -26,6 +26,11 @@ fn choose_iam_user(s: &mut Ui) {
 fn choose_iam_role_chained(s: &mut Ui) {
     close(s);
     chained_dialog::open(s);
+}
+
+fn choose_aws_sso(s: &mut Ui) {
+    close(s);
+    integration_dialog::open(s);
 }
 
 /// Adds the chooser to `layer` when it is open.
@@ -52,6 +57,11 @@ pub(crate) fn build(s: &Ui, k: &Kit, layer: &mut Vec<El>) {
             "AWS IAM Role Chained",
             "btn-type-iam-role-chained",
             choose_iam_role_chained,
+        ))
+        .child(option(
+            "AWS Single Sign-On",
+            "btn-type-aws-sso",
+            choose_aws_sso,
         ));
     // The rune-kit `Dialog` keys its panel `<key>-dialog`.
     Dialog::new("dlg-type", "Add session")

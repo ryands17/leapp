@@ -5,7 +5,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use leapp_app::{Bridge, Msg, UiPrompter};
-use leapp_core::{Config, KeychainStore, Leapp, MemoryStore, REFRESH_TICK, SecretStore};
+use leapp_core::{
+    Config, KeychainStore, Leapp, MemoryStore, REFRESH_TICK, SecretStore, SystemOpener,
+};
 use tempfile::TempDir;
 
 /// Where the app keeps its files and secrets for this run.
@@ -54,13 +56,19 @@ fn run() -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| format!("cannot start the runtime: {e}"))?;
-    let env = Env::new(rune::is_headless())?;
+    let headless = rune::is_headless();
+    let env = Env::new(headless)?;
     let bridge = Bridge::new();
-    let config = Config::new(
+    let mut config = Config::new(
         env.home.clone(),
         env.secrets.clone(),
         Arc::new(UiPrompter::new(bridge.clone())),
     );
+    // Only a run with a window opens the browser. A headless run keeps the recording opener of
+    // `Config::new`, so it never opens one.
+    if !headless {
+        config.opener = Arc::new(SystemOpener);
+    }
     let leapp = Arc::new(Leapp::open(config).map_err(|e| format!("cannot open the data: {e}"))?);
 
     // A failed startup does not stop the app: the UI shows the error in its toast.
