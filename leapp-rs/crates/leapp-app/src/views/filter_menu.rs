@@ -234,6 +234,16 @@ fn body(s: &Ui, k: &Kit) -> El {
                 .collect(),
         ));
     }
+    sections.push(
+        Button::new("Save segment\u{2026}")
+            .variant(ButtonVariant::Ghost)
+            .on_press(|s: &mut Ui| {
+                s.close_filter_menu();
+                super::segment_dialog::open(s);
+            })
+            .build(k)
+            .key("btn-save-segment"),
+    );
     let list = col().key("menu-filter").gap(SECTION_GAP).children(sections);
     // A list taller than the window scrolls.
     col()

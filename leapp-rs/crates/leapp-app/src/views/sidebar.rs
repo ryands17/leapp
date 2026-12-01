@@ -2,7 +2,7 @@
 //! integrations, each with its online dot and its `⋯` menu. A tap on an item sets the filter of
 //! the table.
 
-use leapp_core::{Integration, Nav, SessionFilter};
+use leapp_core::{Integration, Nav, Segment, SessionFilter};
 use rune::{Color, El, Icon, col, el, oklch, row, text};
 use rune_kit::{IconButton, IconButtonVariant, Kit};
 
@@ -68,8 +68,28 @@ pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>, top: f32) -> El {
         .fill(k.c.layer_01)
         .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_muted)
         .child(all_sessions)
-        .child(pinned)
-        .child(header);
+        .child(pinned);
+    if !s.ws.segments.is_empty() {
+        sidebar = sidebar.child(
+            row().h(32.0).pl(10.0).pt(16.0).center_y().child(
+                text("Segments")
+                    .key("nav-segments")
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted),
+            ),
+        );
+        for (i, segment) in s.ws.segments.iter().enumerate() {
+            sidebar = sidebar.child(segment_item(
+                s,
+                i,
+                segment,
+                nav == Some(Nav::Segment(i)),
+                k,
+                layer,
+            ));
+        }
+    }
+    sidebar = sidebar.child(header);
     for integration in &s.ws.integrations {
         let selected = nav == Some(Nav::Integration(integration.id));
         sidebar = sidebar.child(integration_item(s, integration, selected, k, layer));
@@ -143,4 +163,36 @@ fn integration_item(
         .child(dot)
         .child(alias)
         .child(super::integration_menu::build(s, integration, k, layer))
+}
+
+/// One segment: its name, keyed `nav-segment-<index>`, which sets the filter to the segment's;
+/// and its `⋯` menu.
+fn segment_item(
+    s: &Ui,
+    index: usize,
+    segment: &Segment,
+    selected: bool,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> El {
+    let filter = segment.filter.clone();
+    let name = row()
+        .key(format!("nav-segment-{index}"))
+        .role("button")
+        .label(segment.name.as_str())
+        .on_press(move |s: &mut Ui| s.set_filter(filter.clone()))
+        .h_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .center_y()
+        .child(
+            text(segment.name.clone())
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .truncate(),
+        );
+    nav_item(k, selected)
+        .pl(10.0)
+        .child(name)
+        .child(super::segment_dialog::menu(s, index, k, layer))
 }

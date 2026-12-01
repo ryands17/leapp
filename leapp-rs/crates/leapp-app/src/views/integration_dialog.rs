@@ -68,7 +68,8 @@ impl FieldErrors {
                     | Field::ParentSession
                     | Field::RoleArn
                     | Field::RoleSessionName
-                    | Field::ExternalId => &mut errors.form,
+                    | Field::ExternalId
+                    | Field::SegmentName => &mut errors.form,
                 };
                 (slot, message.clone())
             }

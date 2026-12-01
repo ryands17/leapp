@@ -108,6 +108,8 @@ pub struct Ui {
     filter_menu_open: bool,
     /// The search field. Its text is `filter.search`: `set_filter` and the edits keep them equal.
     search: TextEdit,
+    /// The segment dialogs and menu.
+    segment: views::segment_dialog::SegmentState,
     /// The open delete confirm of an integration, if any.
     delete_integration: Option<views::integration_menu::DeleteIntegrationAsk>,
     /// Questions from core, oldest first. A dialog shows the first one.
@@ -160,6 +162,7 @@ impl Ui {
             filter: SessionFilter::default(),
             filter_menu_open: false,
             search: TextEdit::default(),
+            segment: Default::default(),
             delete_integration: None,
             questions: VecDeque::new(),
             question_since: None,
@@ -499,6 +502,8 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     views::integration_dialog::build(s, &k, &mut layer);
     views::change_dialogs::build(s, &k, &mut layer);
     views::set_region_dialog::build(s, &k, &mut layer);
+    views::segment_dialog::build(s, &k, &mut layer);
+    views::segment_dialog::build_replace(s, &k, &mut layer);
     views::delete_dialog::build(s, &k, &mut layer);
     views::delete_dialog::build_integration(s, &k, &mut layer);
     views::settings_dialog::build(s, &k, &mut layer);
@@ -618,6 +623,7 @@ pub fn poll(s: &mut Ui, t: f64, tx: &mut Tx) -> bool {
         changed |= arm(&mut ask.since, &mut ask.armed, t, tx);
     }
     changed |= s.arm_delete_integration(t, tx);
+    changed |= s.arm_replace_segment(t, tx);
     changed |= s.status.expire(t, tx);
     if s.error.is_some() {
         let since = *s.error_since.get_or_insert(t);

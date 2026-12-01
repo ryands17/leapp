@@ -13,6 +13,7 @@ pub(crate) mod main_window;
 pub(crate) mod mfa_dialog;
 pub(crate) mod overwrite_dialog;
 pub(crate) mod row_menu;
+pub(crate) mod segment_dialog;
 pub(crate) mod set_region_dialog;
 pub(crate) mod settings_dialog;
 pub(crate) mod sidebar;

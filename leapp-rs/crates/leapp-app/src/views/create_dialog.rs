@@ -101,7 +101,8 @@ impl FieldErrors {
             | Field::Alias
             | Field::PortalUrl
             | Field::PortalRegion
-            | Field::SessionRegion => &mut self.form,
+            | Field::SessionRegion
+            | Field::SegmentName => &mut self.form,
         }
     }
 }

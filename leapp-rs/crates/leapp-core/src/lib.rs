@@ -11,6 +11,7 @@ mod profiles;
 mod refresh;
 pub mod regions;
 mod secrets;
+mod segments;
 mod sessions;
 mod sso;
 mod store;
@@ -36,6 +37,7 @@ pub use model::{
 };
 pub use refresh::{REFRESH_TICK, RefreshFailure, RefreshReport, SESSION_DURATION};
 pub use secrets::{KeychainStore, MemoryStore, SecretStore};
+pub use segments::SaveSegment;
 pub use sessions::{ASSUME_ROLE_DURATION, DEFAULT_ROLE_SESSION_NAME, TOKEN_REUSE_MARGIN};
 pub use sso::{
     SSO_MAX_TPS, SSO_PAGE_SIZE, SSO_RETRY_BACKOFF, SSO_THROTTLE_WINDOW, SSO_TOKEN_MARGIN,

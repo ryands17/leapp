@@ -20,6 +20,7 @@ pub enum Field {
     PortalUrl,
     PortalRegion,
     SessionRegion,
+    SegmentName,
 }
 
 impl fmt::Display for Field {
@@ -39,6 +40,7 @@ impl fmt::Display for Field {
             Field::PortalUrl => "portal_url",
             Field::PortalRegion => "portal_region",
             Field::SessionRegion => "session_region",
+            Field::SegmentName => "segment_name",
         })
     }
 }
@@ -55,6 +57,8 @@ pub enum Error {
     IntegrationNotFound(Uuid),
     #[error("named profile {0} not found")]
     ProfileNotFound(Uuid),
+    #[error("segment {0} not found")]
+    SegmentNotFound(usize),
     #[error("invalid {field}: {message}")]
     InvalidInput { field: Field, message: String },
     #[error("{0}")]
