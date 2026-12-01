@@ -34,15 +34,6 @@ impl Ui {
         self.integration_menu = None;
     }
 
-    /// The integration whose SSO sessions the table shows. `None`: all sessions.
-    pub(crate) fn filter(&self) -> Option<IntegrationId> {
-        self.filter
-    }
-
-    pub(crate) fn set_filter(&mut self, filter: Option<IntegrationId>) {
-        self.filter = filter;
-    }
-
     /// Logs out of the integration `id` off the render thread: core deletes the token and stops
     /// the active sessions of the integration. An error shows in the toast.
     fn logout_integration(&mut self, id: IntegrationId) {

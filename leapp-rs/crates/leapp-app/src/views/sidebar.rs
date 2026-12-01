@@ -2,7 +2,7 @@
 //! integrations, each with its online dot and its `⋯` menu. A tap on an item sets the filter of
 //! the table.
 
-use leapp_core::Integration;
+use leapp_core::{Integration, Nav, SessionFilter};
 use rune::{Color, El, Icon, col, el, oklch, row, text};
 use rune_kit::{IconButton, IconButtonVariant, Kit};
 
@@ -24,13 +24,13 @@ fn green() -> Color {
 
 /// The sidebar. Its integration menus go to `layer`.
 pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>, top: f32) -> El {
-    let filter = s.filter();
-    let all_sessions = nav_item(k, filter.is_none())
+    let nav = s.filter().nav(&s.ws);
+    let all_sessions = nav_item(k, nav == Some(Nav::All))
         .key("nav-all-sessions")
         .role("button")
         .label("All Sessions")
         .px(10.0)
-        .on_press(|s: &mut Ui| s.set_filter(None))
+        .on_press(|s: &mut Ui| s.set_filter(SessionFilter::default()))
         .child(text("All Sessions").font(k.ty.ui).color(k.c.text_base));
     let add = IconButton::new(&PLUS_CIRCLE)
         .variant(IconButtonVariant::Ghost)
@@ -63,7 +63,7 @@ pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>, top: f32) -> El {
         .child(all_sessions)
         .child(header);
     for integration in &s.ws.integrations {
-        let selected = filter == Some(integration.id);
+        let selected = nav == Some(Nav::Integration(integration.id));
         sidebar = sidebar.child(integration_item(s, integration, selected, k, layer));
     }
     sidebar
@@ -118,7 +118,7 @@ fn integration_item(
         .key(format!("nav-integration-{id}"))
         .role("button")
         .label(integration.alias.as_str())
-        .on_press(move |s: &mut Ui| s.set_filter(Some(id)))
+        .on_press(move |s: &mut Ui| s.set_filter(SessionFilter::only_integration(id)))
         .h_full()
         .grow(1.0)
         .min_w(0.0)

@@ -23,6 +23,20 @@ pub struct Workspace {
     /// The AWS SSO integrations. Missing in files from F0 to F3.
     #[serde(default)]
     pub integrations: Vec<Integration>,
+    /// The pinned sessions. Missing in files from F5.
+    #[serde(default)]
+    pub pinned: Vec<SessionId>,
+    /// The saved filters of the sidebar. Missing in files from F5.
+    #[serde(default)]
+    pub segments: Vec<Segment>,
+}
+
+/// A named, saved filter (design 4.2). Its filter names profiles, regions and integrations by
+/// value or id; a value that is gone still applies and matches nothing.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Segment {
+    pub name: String,
+    pub filter: crate::filter::SessionFilter,
 }
 
 /// An AWS SSO integration (spec 11.4): one AWS access portal. It holds no secrets; the access
@@ -81,6 +95,8 @@ impl Workspace {
             managed_profiles: BTreeMap::new(),
             settings: Settings::default(),
             integrations: Vec::new(),
+            pinned: Vec::new(),
+            segments: Vec::new(),
         }
     }
 
@@ -180,6 +196,18 @@ pub enum SessionKind {
 }
 
 impl Session {
+    /// The role name of the Role column (F45-D17): the role of an SSO Role session, the last
+    /// part of the role ARN of a chained session, nothing for an IAM User.
+    pub fn role_name(&self) -> Option<&str> {
+        match &self.kind {
+            SessionKind::IamUser { .. } => None,
+            SessionKind::IamRoleChained { role_arn, .. } => {
+                role_arn.rsplit_once('/').map(|(_, n)| n)
+            }
+            SessionKind::SsoRole { role_name, .. } => Some(role_name),
+        }
+    }
+
     /// The AWS account number: the one fetched for an IAM User, the one in the role ARN of a
     /// chained session (F23-R10), the account of an SSO Role session.
     pub fn account(&self) -> Option<String> {

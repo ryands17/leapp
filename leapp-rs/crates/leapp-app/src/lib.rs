@@ -10,7 +10,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use leapp_core::{
-    DeviceCode, IntegrationId, Leapp, NewIamUser, SessionId, SessionKind, SessionStatus, Workspace,
+    DeviceCode, IntegrationId, Leapp, Nav, NewIamUser, SessionFilter, SessionId, SessionKind,
+    SessionStatus, Workspace,
 };
 use rune::{AppSpec, Cx, El, PointerPress, TextEdit, Tx, Waker};
 use rune_kit::{Kit, root};
@@ -100,8 +101,11 @@ pub struct Ui {
     integration: views::integration_dialog::IntegrationForm,
     /// The integration whose `⋯` menu in the sidebar is open, if any.
     integration_menu: Option<IntegrationId>,
-    /// The integration whose SSO sessions the table shows. `None`: all sessions.
-    filter: Option<IntegrationId>,
+    /// The filter of the table (search, pinned-only, providers, profiles, regions, integrations).
+    /// Not saved: after a restart it is empty.
+    filter: SessionFilter,
+    /// The search field. Its text is `filter.search`: `set_filter` and the edits keep them equal.
+    search: TextEdit,
     /// The open delete confirm of an integration, if any.
     delete_integration: Option<views::integration_menu::DeleteIntegrationAsk>,
     /// Questions from core, oldest first. A dialog shows the first one.
@@ -151,7 +155,8 @@ impl Ui {
             chained: ChainedForm::default(),
             integration: Default::default(),
             integration_menu: None,
-            filter: None,
+            filter: SessionFilter::default(),
+            search: TextEdit::default(),
             delete_integration: None,
             questions: VecDeque::new(),
             question_since: None,
@@ -172,6 +177,49 @@ impl Ui {
     /// Gives the UI the refresh loop (from [`spawn_refresh_loop`]), so that `on_close` stops it.
     pub fn set_refresh_loop(&mut self, refresh_loop: tokio::task::AbortHandle) {
         self.refresh_loop = Some(refresh_loop);
+    }
+
+    /// The filter of the table.
+    pub fn filter(&self) -> &SessionFilter {
+        &self.filter
+    }
+
+    /// Replaces the filter. The search field shows the new search text.
+    pub fn set_filter(&mut self, filter: SessionFilter) {
+        if self.search.text != filter.search {
+            self.search = TextEdit::new(filter.search.as_str());
+        }
+        self.filter = filter;
+    }
+
+    /// The ids of the rows of the table, top to bottom: the sessions that pass the filter, in
+    /// the order of the table.
+    pub fn shown_ids(&self) -> Vec<SessionId> {
+        views::main_window::sorted(&self.filter, &self.ws)
+            .iter()
+            .map(|s| s.id)
+            .collect()
+    }
+
+    /// The search field.
+    pub(crate) fn search(&self) -> &TextEdit {
+        &self.search
+    }
+
+    pub(crate) fn search_mut(&mut self) -> &mut TextEdit {
+        &mut self.search
+    }
+
+    /// The search text of the field is the search text of the filter.
+    pub(crate) fn search_edited(&mut self) {
+        self.filter.search = self.search.text.clone();
+    }
+
+    /// Esc in the search field clears the search text. The field keeps the focus.
+    pub(crate) fn clear_search(&mut self) {
+        self.filter.search.clear();
+        self.search = TextEdit::default();
+        self.search.focused = true;
     }
 
     /// The workspace as the UI shows it now.
@@ -414,11 +462,14 @@ impl Ui {
         self.ws = self.leapp.workspace();
         self.mark_starting();
         // A deleted integration shows all sessions again.
-        if self
-            .filter
-            .is_some_and(|id| self.ws.integration(id).is_none())
+        if let Some(Nav::Integration(id)) = self.filter.nav(&self.ws)
+            && self.ws.integration(id).is_none()
         {
-            self.filter = None;
+            let search = self.filter.search.clone();
+            self.set_filter(SessionFilter {
+                search,
+                ..SessionFilter::default()
+            });
         }
     }
 }

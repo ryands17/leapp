@@ -151,3 +151,23 @@ async fn an_f3_workspace_file_loads_with_no_integrations() {
     assert_eq!(after.sessions, ws.sessions);
     assert!(after.integrations.is_empty());
 }
+
+/// An F5 file has no `pinned` and no `segments`: it loads with none, and a save writes both.
+#[tokio::test]
+async fn a_workspace_from_f5_loads_with_no_pins_and_no_segments() {
+    let h = Harness::new().await;
+    let path = h.workspace_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, F3_WORKSPACE).unwrap();
+
+    let h = h.reopen();
+    let ws = h.leapp.workspace();
+    assert_eq!(ws.sessions.len(), 2, "the file must load, not move aside");
+    assert!(ws.pinned.is_empty());
+    assert!(ws.segments.is_empty());
+
+    h.leapp.create_profile("saved").unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&h.workspace_text()).unwrap();
+    assert_eq!(saved["pinned"], serde_json::json!([]));
+    assert_eq!(saved["segments"], serde_json::json!([]));
+}

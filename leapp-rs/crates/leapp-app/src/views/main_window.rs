@@ -1,11 +1,9 @@
 //! The main window: a sidebar on the left; a toolbar and the session table on the right
 //! (spec 14.1).
 
-use std::collections::HashSet;
-
-use leapp_core::{IntegrationId, Session, SessionId, SessionKind, SessionStatus, Workspace};
+use leapp_core::{Session, SessionFilter, SessionKind, SessionStatus, Workspace};
 use rune::{Color, El, Icon, ScrollSpec, col, el, hairline, oklch, row, text};
-use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Spinner};
+use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Spinner, TextInput};
 
 use super::row_menu::MENU_BUTTON_WIDTH;
 use super::sidebar::SIDEBAR_WIDTH;
@@ -13,6 +11,7 @@ use super::sidebar::SIDEBAR_WIDTH;
 use crate::Ui;
 
 const TOOLBAR_HEIGHT: f32 = 52.0;
+const SEARCH_WIDTH: f32 = 240.0;
 const ROW_HEIGHT: f32 = 56.0;
 const ROLE_WIDTH: f32 = 150.0;
 const PROVIDER_WIDTH: f32 = 150.0;
@@ -67,10 +66,13 @@ pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         .fill(k.c.bg_base)
         .child(toolbar(s, k))
         .child(hairline(k.c.border_muted));
+    let shown = sorted(&s.filter, &s.ws);
     main = if s.ws.sessions.is_empty() {
         main.child(empty_state(k))
+    } else if shown.is_empty() {
+        main.child(filter_empty(k))
     } else {
-        main.child(table(s, k, layer))
+        main.child(table(s, &shown, k, layer))
     };
     if let Some(message) = &s.error {
         main = main.child(error_toast(message, k));
@@ -107,6 +109,22 @@ fn toolbar(s: &Ui, k: &Kit) -> El {
         .on_press(|s: &mut Ui| s.sync_all())
         .build(k)
         .key("btn-sync-all");
+    // Esc clears the search text; with no text it goes on to the rest of the window.
+    let search = TextInput::new(s.search())
+        .placeholder("Search sessions…")
+        .label("Search sessions")
+        .width(Some(SEARCH_WIDTH))
+        .on_edit(|s: &mut Ui| s.search_mut())
+        .on_change(|s: &mut Ui, _tx: &mut rune::Tx| s.search_edited())
+        .on_key(|s: &mut Ui, ev: &rune::KeyEvent, _tx: &mut rune::Tx| {
+            let clears = ev.key == rune::Key::Escape && !s.search().text.is_empty();
+            if clears {
+                s.clear_search();
+            }
+            clears
+        })
+        .build(k)
+        .key("fld-search");
     row()
         .w_full()
         .h(TOOLBAR_HEIGHT)
@@ -115,6 +133,7 @@ fn toolbar(s: &Ui, k: &Kit) -> El {
         .center_y()
         .child(create)
         .child(sync)
+        .child(search)
         .child(el().grow(1.0))
         .child(settings)
 }
@@ -150,20 +169,10 @@ fn empty_state(k: &Kit) -> El {
         )
 }
 
-/// The sessions that the filter lets through (all, or the SSO Role sessions of one
-/// integration and the chained sessions below them at each depth): active sessions first,
-/// then the others. Each group in name order.
-fn sorted(ws: &Workspace, filter: Option<IntegrationId>) -> Vec<&Session> {
-    let shown: Option<HashSet<SessionId>> = filter.map(|id| {
-        let roots = ws.sessions_of(id);
-        let below = roots.iter().flat_map(|root| ws.descendants(*root));
-        roots.iter().copied().chain(below).collect()
-    });
-    let mut sessions: Vec<&Session> = ws
-        .sessions
-        .iter()
-        .filter(|s| shown.as_ref().is_none_or(|ids| ids.contains(&s.id)))
-        .collect();
+/// The sessions that the filter lets through: active sessions first, then the others. Each
+/// group in name order.
+pub(crate) fn sorted<'a>(filter: &SessionFilter, ws: &'a Workspace) -> Vec<&'a Session> {
+    let mut sessions = filter.shown(ws);
     sessions.sort_by(|a, b| {
         let not_active = |s: &Session| s.status != SessionStatus::Active;
         (not_active(a), &a.name).cmp(&(not_active(b), &b.name))
@@ -171,7 +180,29 @@ fn sorted(ws: &Workspace, filter: Option<IntegrationId>) -> Vec<&Session> {
     sessions
 }
 
-fn table(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
+/// The table body when the filter hides every session.
+fn filter_empty(k: &Kit) -> El {
+    col()
+        .grow(1.0)
+        .w_full()
+        .center()
+        .gap(12.0)
+        .child(
+            text("No sessions match the filter")
+                .key("filter-empty")
+                .font(k.ty.ui_medium)
+                .color(k.c.text_muted),
+        )
+        .child(
+            Button::new("Clear filter")
+                .variant(ButtonVariant::Outline)
+                .on_press(|s: &mut Ui| s.set_filter(SessionFilter::default()))
+                .build(k)
+                .key("btn-clear-filter"),
+        )
+}
+
+fn table(s: &Ui, shown: &[&Session], k: &Kit, layer: &mut Vec<El>) -> El {
     let ws = &s.ws;
     let header = row()
         .w_full()
@@ -190,7 +221,7 @@ fn table(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(el().w(MENU_BUTTON_WIDTH))
         .child(el().w(STATUS_WIDTH));
     let mut rows = col().w_full();
-    for session in sorted(ws, s.filter()) {
+    for session in shown {
         let menu = super::row_menu::build(s, session, k, layer);
         rows = rows.child(session_row(ws, session, menu, k));
     }
@@ -253,7 +284,7 @@ fn session_row(ws: &Workspace, s: &Session, menu: El, k: &Kit) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
         .child(row().grow(1.0).min_w(SESSION_MIN_WIDTH).child(name))
-        .child(row().w(ROLE_WIDTH).children(role_name(&s.kind).map(|role| {
+        .child(row().w(ROLE_WIDTH).children(s.role_name().map(|role| {
             text(role.to_string())
                 .key(format!("cell-role-{id}"))
                 .font(k.ty.ui)
@@ -278,16 +309,6 @@ fn session_row(ws: &Workspace, s: &Session, menu: El, k: &Kit) -> El {
                 .justify_end()
                 .child(status(id, s.status, k)),
         )
-}
-
-/// The role name of the Role column (F45-D17): the role of an SSO Role session, the last part of
-/// the role ARN of a chained session, nothing for an IAM User.
-fn role_name(kind: &SessionKind) -> Option<&str> {
-    match kind {
-        SessionKind::IamUser { .. } => None,
-        SessionKind::IamRoleChained { role_arn, .. } => role_arn.rsplit_once('/').map(|(_, n)| n),
-        SessionKind::SsoRole { role_name, .. } => Some(role_name),
-    }
 }
 
 fn provider_label(kind: &SessionKind) -> &'static str {

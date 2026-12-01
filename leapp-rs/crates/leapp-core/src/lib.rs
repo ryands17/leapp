@@ -3,6 +3,7 @@
 mod aws_files;
 mod config;
 mod error;
+mod filter;
 mod integrations;
 mod model;
 mod profiles;
@@ -26,9 +27,10 @@ pub use config::{
     SystemOpener, TokioSleeper,
 };
 pub use error::{Error, Field, Result};
+pub use filter::{Nav, Provider, SessionFilter};
 pub use model::{
     IamRoleChainedUpdate, IamUserUpdate, Integration, IntegrationId, IntegrationUpdate,
-    ManagedProfile, NamedProfile, NewIamRoleChained, NewIamUser, NewIntegration, Session,
+    ManagedProfile, NamedProfile, NewIamRoleChained, NewIamUser, NewIntegration, Segment, Session,
     SessionId, SessionKind, SessionStatus, Settings, Workspace,
 };
 pub use refresh::{REFRESH_TICK, RefreshFailure, RefreshReport, SESSION_DURATION};
