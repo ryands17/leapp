@@ -8,7 +8,10 @@ publish.workspace = true
 axum.workspace = true
 tokio.workspace = true
 jiff.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 aws-config.workspace = true
 aws-sdk-sts.workspace = true
+aws-sdk-sso.workspace = true
+aws-sdk-ssooidc.workspace = true
