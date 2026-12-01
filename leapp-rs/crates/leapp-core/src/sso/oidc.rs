@@ -29,12 +29,12 @@ const SLOW_DOWN_STEP: Duration = Duration::from_secs(5);
 pub(crate) struct LoginSlot {
     /// Bumped by each login when it starts.
     attempt: u64,
-    /// How the last login failed. `None` while it runs, after a success, or after an error that
-    /// a waiting request does not share.
+    /// How the last login failed. `None` while it runs or after a success.
     last_failure: Option<LoginFailure>,
 }
 
-/// A login failure that the requests which waited for that login also get.
+/// A login failure that the requests which waited for that login also get. Each failure of a
+/// login has a value here, so a waiting request never opens a second login (F45-D12).
 #[derive(Clone, Debug)]
 enum LoginFailure {
     Cancelled,
@@ -42,28 +42,39 @@ enum LoginFailure {
     Aws(String),
     Changed,
     Closing,
+    NotFound(IntegrationId),
+    Secret(String),
+    Io(std::io::ErrorKind, String),
+    /// Any other error, as its text. Error text holds no secret.
+    Other(String),
 }
 
 impl LoginFailure {
-    /// The failure of `error`, if waiting requests share it.
-    fn of(error: &Error) -> Option<LoginFailure> {
-        Some(match error {
+    /// The failure of `error`, for the requests that waited for the login.
+    fn of(error: &Error) -> LoginFailure {
+        match error {
             Error::SsoLoginCancelled => LoginFailure::Cancelled,
             Error::SsoLoginTimeout => LoginFailure::TimedOut,
             Error::Aws(m) => LoginFailure::Aws(m.clone()),
             Error::IntegrationChanged => LoginFailure::Changed,
             Error::Closing => LoginFailure::Closing,
-            _ => return None,
-        })
+            Error::IntegrationNotFound(id) => LoginFailure::NotFound(*id),
+            Error::Secret(m) => LoginFailure::Secret(m.clone()),
+            Error::Io(e) => LoginFailure::Io(e.kind(), e.to_string()),
+            other => LoginFailure::Other(other.to_string()),
+        }
     }
 
     fn to_error(&self) -> Error {
         match self {
             LoginFailure::Cancelled => Error::SsoLoginCancelled,
             LoginFailure::TimedOut => Error::SsoLoginTimeout,
-            LoginFailure::Aws(m) => Error::Aws(m.clone()),
+            LoginFailure::Aws(m) | LoginFailure::Other(m) => Error::Aws(m.clone()),
             LoginFailure::Changed => Error::IntegrationChanged,
             LoginFailure::Closing => Error::Closing,
+            LoginFailure::NotFound(id) => Error::IntegrationNotFound(*id),
+            LoginFailure::Secret(m) => Error::Secret(m.clone()),
+            LoginFailure::Io(kind, m) => Error::Io(std::io::Error::new(*kind, m.clone())),
         }
     }
 }
@@ -103,7 +114,7 @@ impl Leapp {
         slot.last_failure = None;
         let result = self.login(id).await;
         if let Err(e) = &result {
-            slot.last_failure = LoginFailure::of(e);
+            slot.last_failure = Some(LoginFailure::of(e));
         }
         result
     }
@@ -288,6 +299,9 @@ impl Leapp {
     /// the login noted at its start; else it returns `Error::IntegrationChanged` and keeps
     /// nothing.
     ///
+    /// After `shutdown`, it writes nothing and returns `Error::Closing`: a `CreateToken` call that
+    /// was in flight at `shutdown` can still give a token.
+    ///
     /// The check and the keychain write are one step under `token_lock`. The `state` lock is held
     /// only for the short checks, never during the keychain write, which can wait for a macOS
     /// prompt.
@@ -299,7 +313,13 @@ impl Leapp {
         generation: u64,
     ) -> Result<()> {
         let _token = self.token_lock.lock().unwrap();
-        check_login(&self.state.lock().unwrap(), id, generation)?;
+        {
+            let state = self.state.lock().unwrap();
+            if state.closing {
+                return Err(Error::Closing);
+            }
+            check_login(&state, id, generation)?;
+        }
         // No lock but `token_lock` is held here.
         self.config.secrets.set(&token_key(id), token)?;
         let mut state = self.state.lock().unwrap();

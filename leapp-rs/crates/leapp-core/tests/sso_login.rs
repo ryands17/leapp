@@ -594,6 +594,36 @@ async fn a_waiting_sync_gets_the_cancel_of_the_first() {
     assert_no_login(&h, id);
 }
 
+/// F45-D12: a keychain failure at the end of a login is also shared with a sync that waited for
+/// it. The waiting sync does not open a second login.
+#[tokio::test]
+async fn a_waiting_sync_gets_the_keychain_failure_of_the_first() {
+    let store = Arc::new(FlakyStore::default());
+    let (h, _clock) = Harness::with_store_and_manual_clock(store.clone()).await;
+    h.fake.set_sso_accounts(two_accounts());
+    h.fake
+        .delay_next("RegisterClient", Duration::from_millis(100));
+    let id = h.my_org();
+    // The next keychain write is the `sso-token-` write of the login.
+    store.fail_set_after(0);
+
+    let (a, b) = tokio::join!(
+        h.leapp.sync_integration(id, &no_progress),
+        h.leapp.sync_integration(id, &no_progress)
+    );
+
+    assert!(matches!(a, Err(Error::Secret(_))), "{a:?}");
+    assert!(matches!(b, Err(Error::Secret(_))), "{b:?}");
+    assert_eq!(h.fake.count("StartDeviceAuthorization"), 1);
+    assert!(
+        store
+            .inner
+            .snapshot()
+            .keys()
+            .all(|k| !k.starts_with("sso-token-"))
+    );
+}
+
 /// After a failed login, the next request logs in again: the failure is only for the requests
 /// that waited for that login.
 #[tokio::test]
@@ -631,6 +661,30 @@ async fn a_login_stops_at_shutdown() {
     assert!(matches!(result, Err(Error::Closing)), "{result:?}");
     assert_eq!(h.fake.count("CreateToken"), 0);
     assert_eq!(h.prompter.device_closed(), 1);
+    assert_no_login(&h, id);
+}
+
+/// `CreateToken` is in flight when `shutdown` runs, and then gives the token. The login keeps
+/// nothing: no keychain write and no workspace write after `shutdown`.
+#[tokio::test]
+async fn a_token_that_arrives_after_shutdown_is_not_kept() {
+    let (h, _clock) = Harness::with_manual_clock().await;
+    h.fake.set_sso_accounts(two_accounts());
+    // The fake records the call before this wait, so the test sees it in flight. The wait is
+    // much longer than the time between that and `shutdown`.
+    h.fake.delay_next("CreateToken", secs(2));
+    let id = h.my_org();
+
+    let stop = async {
+        while h.fake.count("CreateToken") == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        h.leapp.shutdown().await.unwrap();
+    };
+    let (result, ()) = tokio::join!(h.leapp.sync_integration(id, &no_progress), stop);
+
+    assert!(matches!(result, Err(Error::Closing)), "{result:?}");
+    assert_eq!(h.fake.count("CreateToken"), 1);
     assert_no_login(&h, id);
 }
 
