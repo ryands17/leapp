@@ -676,6 +676,10 @@ Acceptance tests:
 
 ### F4. AWS SSO integration
 
+Status: complete (merged to `master` on 2026-12-01, design `docs/superpowers/specs/2026-12-01-leapp-rs-f4-f5-sso-design.md`).
+The owner's manual check with the real work account is still open. Deferred items are in
+`docs/superpowers/plans/2026-11-24-leapp-rs-f0-carry-forward.md`.
+
 Scope: 11.3 and 11.4 completely; sidebar "Integrations" (14.2) without the F5 menu item;
 add/edit/delete integration dialog (14.6 without session region); device-code dialog (14.7);
 sync progress in the status bar; [⟳] toolbar button syncs all online integrations; integration
@@ -697,6 +701,8 @@ Acceptance tests (fake server implements OIDC and SSO):
 - App E2E: add integration, log in (scripted prompter), see rows appear.
 
 ### F5. Region control for SSO (new feature)
+
+Status: complete (merged to `master` on 2026-12-01, together with F4; see F4).
 
 Scope:
 - Integration field `session_region` (optional) in the add/edit dialog.

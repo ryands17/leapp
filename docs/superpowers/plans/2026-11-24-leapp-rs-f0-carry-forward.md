@@ -150,8 +150,9 @@ Deferred by the F3 reviews and the final review (open unless marked done):
 
 ## F4 and F5 (AWS SSO integrations, set region for all sessions)
 
-F4 and F5 are done on branch `f4-f5-sso`. Deferred by the plan and the task reviews (open unless
-marked done):
+F4 and F5 are complete and merged to `master` on 2026-12-01. The owner's manual check with the
+real work account is still open. Deferred by the plan and the task reviews (open unless marked
+done):
 
 - Portal URL redirects (F45-D11): the portal URL is used as typed (trimmed). Base spec 11.4 step 1
   (follow redirects) needs an HTTP client crate. The AWS CLI also uses the start URL as typed.

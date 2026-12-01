@@ -1,6 +1,7 @@
 # Leapp RS F4 + F5: AWS SSO integration and SSO region control
 
-Status: draft for owner approval. Base spec: `docs/superpowers/specs/2026-11-23-leapp-rs-design.md`
+Status: approved by the owner and complete (merged to `master` on 2026-12-01). The owner's manual
+check with the real work account (section 7) is still open. Base spec: `docs/superpowers/specs/2026-11-23-leapp-rs-design.md`
 (sections 6, 11.3, 11.4, 12, 14.2, 14.6, 14.7, 15, 16 F4 and F5). This document records only the
 decisions on top of that spec. Where they differ, this document wins.
 
