@@ -648,22 +648,90 @@ const SCENES: &[Scene] = &[
     ("chained-dialog", chained_dialog),
     ("choose-type", views::type_chooser::open),
     ("integration-dialog", views::integration_dialog::open),
-    ("device-code-dialog", device_code_dialog),
+    ("device-code", device_code),
+    ("sso-sessions", sso_sessions),
+    ("set-region-all", set_region_all),
 ];
 
-/// The integration `my-org` in the sidebar, and the device-code dialog of its login. No login
-/// runs: the question has no task behind it.
-fn device_code_dialog(s: &mut Ui) {
+/// Creates the integration `my-org` through core and shows it in the sidebar. Returns its ID,
+/// or `None` if core refuses it (the toast shows why).
+fn my_org(s: &mut Ui) -> Option<IntegrationId> {
     let created = s.leapp.create_integration(leapp_core::NewIntegration {
         alias: "my-org".into(),
         portal_url: "https://my-org.awsapps.com/start".into(),
         portal_region: "eu-west-1".into(),
         session_region: None,
     });
-    if let Err(e) = created {
-        s.show_error(e.to_string());
-    }
     s.refresh();
+    match created {
+        Ok(id) => Some(id),
+        Err(e) => {
+            s.show_error(e.to_string());
+            None
+        }
+    }
+}
+
+/// The integration `my-org`, online, with 4 SSO Role sessions (2 accounts with 2 roles each) and
+/// the result of its sync in the status bar. A sync needs AWS, so the scene puts the integration
+/// state and the sessions only in the workspace copy of the UI; core does not know them.
+fn sso_sessions(s: &mut Ui) {
+    let Some(id) = my_org(s) else {
+        return;
+    };
+    // `sync_done` reads the workspace of core again: call it before the changes below.
+    let report = leapp_core::SyncReport {
+        added: 4,
+        removed: 0,
+        kept_back: 0,
+    };
+    s.sync_done(&[id], vec![("my-org".into(), Ok(report))], 0.0);
+    let now = s.leapp.now();
+    if let Some(integration) = s.ws.integrations.iter_mut().find(|i| i.id == id) {
+        integration.access_token_expiration = now.checked_add(Duration::from_secs(8 * 3600)).ok();
+    }
+    let profile_id = s.ws.profiles[0].id;
+    let region = s.ws.settings.default_region.clone();
+    let accounts = [
+        ("111111111111", "prod", "Admin"),
+        ("111111111111", "prod", "ReadOnly"),
+        ("222222222222", "dev", "Admin"),
+        ("222222222222", "dev", "Deploy"),
+    ];
+    for (account_id, account, role) in accounts {
+        s.ws.sessions.push(leapp_core::Session {
+            id: uuid::Uuid::new_v4(),
+            name: account.into(),
+            region: region.clone(),
+            profile_id,
+            status: SessionStatus::Inactive,
+            start_time: None,
+            session_token_expiration: None,
+            kind: SessionKind::SsoRole {
+                role_arn: format!("arn:aws:iam::{account_id}/{role}"),
+                account_id: account_id.into(),
+                role_name: role.into(),
+                integration_id: id,
+                email: format!("{account}@example.com"),
+            },
+        });
+    }
+}
+
+/// The "Set region for all sessions…" dialog of `my-org`, on top of [`sso_sessions`].
+fn set_region_all(s: &mut Ui) {
+    sso_sessions(s);
+    if let Some(id) = s.ws.integrations.first().map(|i| i.id) {
+        views::set_region_dialog::open(s, id);
+    }
+}
+
+/// The integration `my-org` in the sidebar, and the device-code dialog of its login. No login
+/// runs: the question has no task behind it, and nothing reads its reply.
+fn device_code(s: &mut Ui) {
+    if my_org(s).is_none() {
+        return;
+    }
     let (reply, _answer) = oneshot::channel();
     s.questions.push_back(Question::DeviceCode {
         token: 0,
