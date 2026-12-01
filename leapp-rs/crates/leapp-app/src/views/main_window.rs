@@ -71,7 +71,7 @@ pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         .h_full()
         .min_w(0.0)
         .fill(k.c.bg_base)
-        .child(toolbar(s, k))
+        .child(toolbar(s, k, layer))
         .child(hairline(k.c.border_muted));
     let shown = sorted(&s.filter, &s.ws);
     main = if s.ws.sessions.is_empty() {
@@ -95,7 +95,7 @@ pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(main)
 }
 
-fn toolbar(s: &Ui, k: &Kit) -> El {
+fn toolbar(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
     let create = IconButton::new(&PLUS_CIRCLE)
         .variant(IconButtonVariant::Ghost)
         .label("Add session")
@@ -141,6 +141,7 @@ fn toolbar(s: &Ui, k: &Kit) -> El {
         .child(create)
         .child(sync)
         .child(search)
+        .child(super::filter_menu::build(s, k, layer))
         .child(el().grow(1.0))
         .child(settings)
 }

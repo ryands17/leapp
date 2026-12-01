@@ -104,6 +104,8 @@ pub struct Ui {
     /// The filter of the table (search, pinned-only, providers, profiles, regions, integrations).
     /// Not saved: after a restart it is empty.
     filter: SessionFilter,
+    /// True while the filter menu of the toolbar is open.
+    filter_menu_open: bool,
     /// The search field. Its text is `filter.search`: `set_filter` and the edits keep them equal.
     search: TextEdit,
     /// The open delete confirm of an integration, if any.
@@ -156,6 +158,7 @@ impl Ui {
             integration: Default::default(),
             integration_menu: None,
             filter: SessionFilter::default(),
+            filter_menu_open: false,
             search: TextEdit::default(),
             delete_integration: None,
             questions: VecDeque::new(),
@@ -208,6 +211,18 @@ impl Ui {
 
     pub(crate) fn search_mut(&mut self) -> &mut TextEdit {
         &mut self.search
+    }
+
+    pub(crate) fn filter_menu_open(&self) -> bool {
+        self.filter_menu_open
+    }
+
+    pub(crate) fn toggle_filter_menu(&mut self) {
+        self.filter_menu_open = !self.filter_menu_open;
+    }
+
+    pub(crate) fn close_filter_menu(&mut self) {
+        self.filter_menu_open = false;
     }
 
     /// The search text of the field is the search text of the filter.
@@ -696,6 +711,7 @@ const SCENES: &[Scene] = &[
     ("device-code", device_code),
     ("sso-sessions", sso_sessions),
     ("set-region-all", set_region_all),
+    ("filter-menu", filter_menu),
 ];
 
 /// Creates the integration `my-org` through core and shows it in the sidebar. Returns its ID,
@@ -808,6 +824,17 @@ fn chained_dialog(s: &mut Ui) {
 }
 
 /// One inactive IAM User. Needs no AWS: it only writes the workspace and the secret store.
+/// One session and the open filter menu, with one region and one provider ticked.
+fn filter_menu(s: &mut Ui) {
+    one_session(s);
+    s.set_filter(SessionFilter {
+        providers: vec![leapp_core::Provider::IamUser],
+        regions: vec!["us-east-1".into()],
+        ..SessionFilter::default()
+    });
+    s.filter_menu_open = true;
+}
+
 fn one_session(s: &mut Ui) {
     let created = s.leapp.create_iam_user(NewIamUser {
         name: "My IAM User".into(),

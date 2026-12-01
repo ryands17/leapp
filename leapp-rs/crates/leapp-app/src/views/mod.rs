@@ -6,6 +6,7 @@ pub(crate) mod create_dialog;
 pub(crate) mod delete_dialog;
 pub(crate) mod device_code_dialog;
 pub(crate) mod fields;
+pub(crate) mod filter_menu;
 pub(crate) mod integration_dialog;
 pub(crate) mod integration_menu;
 pub(crate) mod main_window;
