@@ -770,6 +770,8 @@ const SCENES: &[Scene] = &[
     ("sso-sessions", sso_sessions),
     ("set-region-all", set_region_all),
     ("filter-menu", filter_menu),
+    ("search", search),
+    ("segments", segments),
 ];
 
 /// Creates the integration `my-org` through core and shows it in the sidebar. Returns its ID,
@@ -881,7 +883,6 @@ fn chained_dialog(s: &mut Ui) {
     views::chained_dialog::open(s);
 }
 
-/// One inactive IAM User. Needs no AWS: it only writes the workspace and the secret store.
 /// One session and the open filter menu, with one region and one provider ticked.
 fn filter_menu(s: &mut Ui) {
     one_session(s);
@@ -893,6 +894,7 @@ fn filter_menu(s: &mut Ui) {
     s.filter_menu_open = true;
 }
 
+/// One inactive IAM User. Needs no AWS: it only writes the workspace and the secret store.
 fn one_session(s: &mut Ui) {
     let created = s.leapp.create_iam_user(NewIamUser {
         name: "My IAM User".into(),
@@ -906,6 +908,60 @@ fn one_session(s: &mut Ui) {
         s.show_error(e.to_string());
     }
     s.refresh();
+}
+
+/// Three inactive IAM Users in two regions, for the scenes of the search and the segments.
+fn three_sessions(s: &mut Ui) {
+    let users = [
+        ("Prod Admin", "us-east-1"),
+        ("Prod Reader", "us-east-1"),
+        ("Dev Sandbox", "eu-west-1"),
+    ];
+    for (name, region) in users {
+        let created = s.leapp.create_iam_user(NewIamUser {
+            name: name.into(),
+            access_key_id: "AKIAEXAMPLE".into(),
+            secret_access_key: "example-secret".into(),
+            profile_name: "default".into(),
+            region: region.into(),
+            mfa_device: None,
+        });
+        if let Err(e) = created {
+            s.show_error(e.to_string());
+        }
+    }
+    s.refresh();
+}
+
+/// Three sessions and the search text `prod`: the row `Dev Sandbox` is hidden.
+fn search(s: &mut Ui) {
+    three_sessions(s);
+    s.set_filter(SessionFilter {
+        search: "prod".into(),
+        ..SessionFilter::default()
+    });
+}
+
+/// Three sessions and two saved segments (`US East`, `Pinned only`); the filter of `US East` is
+/// the current one, so the sidebar highlights it.
+fn segments(s: &mut Ui) {
+    three_sessions(s);
+    let us_east = SessionFilter {
+        regions: vec!["us-east-1".into()],
+        ..SessionFilter::default()
+    };
+    let saved = s
+        .leapp
+        .save_segment("US East", us_east.clone())
+        .and_then(|_| {
+            s.leapp
+                .save_segment("Pinned only", SessionFilter::only_pinned())
+        });
+    if let Err(e) = saved {
+        s.show_error(e.to_string());
+    }
+    s.refresh();
+    s.set_filter(us_east);
 }
 
 /// Runs when the window closes, and on Cmd+Q and the Dock quit (Rune calls `on_close` for all

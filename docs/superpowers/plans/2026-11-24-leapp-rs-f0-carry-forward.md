@@ -180,6 +180,66 @@ done):
 - Very unlikely race: a token that enters its last 60 s between the online check of `sync_all`
   and the token read gives a browser login from the toolbar sync (F45-D14 says no login there).
 
+## F6 (session table: search, filter, pins, segments, columns, keyboard)
+
+F6 is complete on branch `f6-session-table` (not merged yet). Each task review passed. These Minor
+items stay open (deferred by the task reviews; the final review can take them):
+
+Task 1 (core filter):
+- `ws.pinned.contains` in `shown` is O(n*m); build a `HashSet` when `pinned_only` is set.
+- `matches_search` lowercases name, role, region and account for every session on every frame.
+- `Provider` variants and the `SessionFilter` fields have no docs; `shown`, `nav`, `is_empty` and
+  `active_count` lack `#[must_use]`.
+- `set_filter` and `clear_search` make a new `TextEdit`, so a sidebar click while the user types
+  drops the caret and the selection.
+- Test gaps: Esc with an empty search is not consumed; no app test that a deleted integration
+  clears the filter and keeps the search. `search.rs` asserts `row_keys().len() < 4`; assert the
+  exact rows. `workspace_compat.rs` `from_f5` writes the F3 fixture.
+- `Provider::of` can be `From<&SessionKind>`; `shown` builds a `HashSet` of integrations even when
+  the filter has none; the `Segment` fields have no docs.
+
+Task 2 (pins):
+- `drop_dead_pins` is O(pins x sessions) and keeps duplicate ids of a hand-edited `pinned`.
+- The pin icon label `Pinned` equals the label of `nav-pinned`; use `Pinned session`.
+- No test that a dead pin leaves the file at the next save.
+- The `items` doc comment in `row_menu.rs` has lines over 100 characters.
+- `unpin_from_the_row_menu` does not assert the `Unpin` label.
+
+Task 3 (filter menu):
+- The heading "Pinned only" repeats the label of its box.
+- `provider_tag` copies the core tag mapping by hand.
+- The menu lists profiles and integrations in workspace order, not sorted by name.
+- A small clone of `region` in a closure; the `filter_menu_open` methods have no docs.
+
+Task 4 (segments):
+- `same_name` makes two `String`s for each compare.
+- Esc on the replace dialog does nothing until the dialog is armed.
+- `segment_exists` then `save_segment` is check-then-act (safe: one UI thread).
+- No test for Enter or Esc in the segment name field.
+- The `Ok(SaveSegment::Added | SaveSegment::Replaced)` arm in `answer_replace_segment` can be
+  `Ok(_)`.
+
+Task 5 (columns):
+- A hand-edited workspace without the `session` column loads as is, and then each column toggle
+  fails with the refusal toast. Normalize `visible_columns` on load.
+- `save_region` in the settings dialog reads the UI copy of the settings; a column toggle in
+  flight can be lost. Read `leapp.workspace().settings`, as `toggle_column` does.
+- `session_row` builds each cell, then clones it; build each `El` in its own match arm.
+- `column_tag` copies the serde names by hand.
+- No test for the toast of a refused settings update.
+
+Task 6 (keyboard):
+- `move_selection` uses `wrapping_sub` and `shown_ids()` twice for each key.
+- The Cmd+F test sends `cmd: true`; `Chord Primary+f` is Ctrl off macOS, so the test fails there.
+- `the_selected_row_looks_selected` only checks that the accessibility JSON changes.
+- No test that `spec()` itself sets `on_key` (the harness sets it by hand), and none for Cmd+F in
+  a focused text field.
+- The doc comment of `session_row` does not name `selected`.
+
+Task 7 (docs and scenes):
+- The scene list line in `leapp-rs/CLAUDE.md` is over 100 characters.
+- The `three_sessions` scene copies the `NewIamUser` build of `one_session`; share a small helper.
+
 ## F8 (menu bar, notifications, logging)
 
 - Logging for dropped secondary errors (ruling R8), e.g. a failed backup delete after save.

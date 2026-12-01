@@ -14,8 +14,8 @@ Run all commands in `leapp-rs/`.
 - Headless snapshots (no window, no real home, no keychain):
   `cargo run -p leapp-app -- --snap target/shots/main-empty.png`, add `--scene one-session`,
   `--scene create-dialog`, `create-dialog-region`, `create-dialog-profile`, `settings-profiles`,
-  `chained-dialog`, `choose-type`, `integration-dialog`, `device-code`, `sso-sessions` or
-  `set-region-all` for other states (`--list-scenes` lists them). Scenes are in `SCENES` in
+  `chained-dialog`, `choose-type`, `integration-dialog`, `device-code`, `sso-sessions`,
+  `set-region-all`, `search`, `filter-menu` or `segments` for other states (`--list-scenes` lists them). Scenes are in `SCENES` in
   `crates/leapp-app/src/lib.rs`. A scene needs no AWS: `sso-sessions` and `set-region-all` put
   the online state and the 4 SSO rows only in the workspace copy of the UI (core has no call that
   adds SSO sessions without a sync).
@@ -112,6 +112,23 @@ Run all commands in `leapp-rs/`.
   `dlg-set-region`), `txt-set-region-all`, `sel-set-region-all` (options
   `sel-set-region-all-option-<region>`), `err-set-region-all`, `btn-set-region-all-save`,
   `btn-set-region-all-cancel`.
+- F6 keys. One `SessionFilter` is the search text, pinned-only, providers, profiles, regions and
+  integrations. Toolbar: `fld-search` (placeholder `Search sessions…`; Esc clears it, Cmd+F focuses
+  it), `btn-filter` (label `Filter` or `Filter · N`). Filter menu `menu-filter` (its content frame is
+  `menu-filter-content`): `chk-pinned-only`, `chk-provider-<tag>` (`iam_user`, `iam_role_chained`,
+  `sso_role`), `chk-profile-<id>`, `chk-region-<region>`, `chk-integration-<id>`,
+  `chk-column-<tag>` (`role`, `provider`, `named_profile`, `region`; `session` always shows),
+  `btn-save-segment`. A selected profile or integration that was deleted still shows, checked,
+  as `Deleted profile` or `Deleted integration`. Table: `hdr-session`, `hdr-role`, `hdr-provider`,
+  `hdr-profile`, `hdr-region`, `pin-<id>` (the pin icon of a pinned row), `row-<id>` (a tap or the
+  arrow keys select it), `filter-empty` with `btn-clear-filter` (a filter hides every row). Row
+  menu items by label: `Pin` or `Unpin`. Sidebar: `nav-pinned`, `nav-segments` (the header; it
+  shows only with 1 or more segments), `nav-segment-<index>` (the highlight follows the first
+  segment whose filter equals the current one), `btn-segment-menu-<index>`, `menu-segment-<index>`
+  (item `Delete`). Segment dialogs: `dlg-save-segment` (rune-kit `Dialog` key `dlg-save-seg`),
+  `fld-segment-name`, `err-segment-name`, `btn-save-segment-ok`, `btn-save-segment-cancel`;
+  `dlg-replace-segment` (`Dialog` key `dlg-repl-seg`), `btn-replace-segment`,
+  `btn-replace-segment-cancel`. Both ask for a confirm arming like the other questions.
 - Core `change_sessions(ids, change)` (`sessions/change.rs`) is the one path for a change of many
   sessions (region, profile, rename or delete of a profile). It reserves the sessions with
   `Editing` (`sessions/edit.rs`) so that no start or refresh runs on them, stops the `Active` ones,
@@ -170,3 +187,9 @@ Run all commands in `leapp-rs/`.
 - `aws-sdk-sts` needs the `rt-tokio` feature. Without it, the client panics at build time.
 - The pinned `aws-sdk-sts` uses the Query protocol (form body, `Action=...`).
   `fake-aws` answers in that protocol.
+- An `El::on_key` handler runs only for the focused element and its ancestors. A window-wide
+  shortcut such as Cmd+F must be the window-level `on_key` (`spec().on_key`, `leapp_app::on_key`).
+  The test harness sets `rt.on_key` by hand.
+- A table `on_key` must check `tx.focused()`. Otherwise it takes keys from focused controls inside
+  it (`⋯`, the status dot).
+- In Rune, Enter does not press a focused plain button. Space does.
