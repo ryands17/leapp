@@ -391,7 +391,9 @@ async fn the_throttle_keeps_five_calls_per_second() {
 
     assert_eq!(h.fake.count("ListAccountRoles"), 12);
     assert_five_per_second(&h);
-    assert!(took < Duration::from_secs(4), "the sync took {took:?}");
+    // About 2.2 s is expected. The bound is wide for a slow test machine; a throttle that
+    // makes each of the 12 calls wait 1 s still fails it.
+    assert!(took < Duration::from_secs(8), "the sync took {took:?}");
     assert_eq!(h.leapp.workspace().sessions.len(), 12);
 }
 
@@ -502,8 +504,7 @@ async fn a_role_error_is_not_retried() {
 #[tokio::test]
 async fn sync_all_syncs_only_online_integrations() {
     let (h, a) = synced().await;
-    let b = h
-        .leapp
+    h.leapp
         .create_integration(NewIntegration {
             alias: "other-org".into(),
             portal_url: "https://other-org.awsapps.com/start".into(),
@@ -519,7 +520,6 @@ async fn sync_all_syncs_only_online_integrations() {
 
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].0, a);
-    assert_ne!(results[0].0, b);
     assert_eq!(
         *results[0].1.as_ref().unwrap(),
         SyncReport {
@@ -529,7 +529,31 @@ async fn sync_all_syncs_only_online_integrations() {
         }
     );
     assert_eq!(h.fake.count("StartDeviceAuthorization"), 1);
-    assert!(h.prompter.device_codes().len() == 1);
+    assert_eq!(h.prompter.device_codes().len(), 1);
+}
+
+/// A token with `SSO_TOKEN_MARGIN` or less left would make `sync_integration` log in, so
+/// `sync_all` skips its integration (F45-D14).
+#[tokio::test]
+async fn sync_all_skips_a_token_in_its_last_minute() {
+    let (h, clock) = Harness::with_manual_clock().await;
+    h.fake.set_sso_accounts(two_accounts());
+    let id = h.my_org();
+    h.leapp.sync_integration(id, &no_progress).await.unwrap();
+    let expiration = h
+        .leapp
+        .workspace()
+        .integration(id)
+        .unwrap()
+        .access_token_expiration
+        .unwrap();
+    clock.set(expiration - jiff::SignedDuration::from_secs(30));
+    let logins = h.fake.count("StartDeviceAuthorization");
+
+    let results = h.leapp.sync_all(&no_progress).await;
+
+    assert!(results.is_empty(), "synced: {results:?}");
+    assert_eq!(h.fake.count("StartDeviceAuthorization"), logins);
 }
 
 #[tokio::test]

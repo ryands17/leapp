@@ -9,7 +9,7 @@ use aws_sdk_ssooidc::config::timeout::TimeoutConfig;
 use aws_sdk_ssooidc::config::{BehaviorVersion, Region};
 use jiff::{SignedDuration, Timestamp};
 
-use super::{SSO_TIMEOUT, SSO_TOKEN_MARGIN, token_key};
+use super::{SSO_TIMEOUT, token_is_usable, token_key};
 use crate::config::DeviceCode;
 use crate::error::{Error, Result, aws_message};
 use crate::model::IntegrationId;
@@ -136,13 +136,10 @@ impl Leapp {
                 .access_token_expiration
         };
         // The keychain is read without the `state` lock.
-        match expiration {
-            Some(expiration)
-                if expiration.duration_since(self.config.clock.now()) > SSO_TOKEN_MARGIN =>
-            {
-                self.config.secrets.get(&token_key(id))
-            }
-            _ => Ok(None),
+        if token_is_usable(expiration, self.config.clock.now()) {
+            self.config.secrets.get(&token_key(id))
+        } else {
+            Ok(None)
         }
     }
 

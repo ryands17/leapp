@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::portal::{list_accounts, list_roles};
 use super::throttle::Throttle;
-use super::{SSO_MAX_TPS, SSO_THROTTLE_WINDOW, SyncProgress, SyncReport};
+use super::{SSO_MAX_TPS, SSO_THROTTLE_WINDOW, SyncProgress, SyncReport, token_is_usable};
 use crate::error::{Error, Result};
 use crate::model::{
     DEFAULT_PROFILE, IntegrationId, Session, SessionId, SessionKind, SessionStatus, Workspace,
@@ -47,6 +47,19 @@ impl Leapp {
     ///    deletes ran.
     ///
     /// This function does blocking file and keychain I/O. Call it from a task that may block.
+    ///
+    /// # Errors
+    ///
+    /// - `Error::IntegrationNotFound`: there is no integration `id`.
+    /// - An error of the login, if there is no valid access token (see `sso_token`).
+    /// - An error of `ListAccounts` or `ListAccountRoles` (a throttle error after the last
+    ///   retry). The workspace does not change.
+    /// - `Error::Closing`, or an error of the workspace save: the workspace does not change.
+    /// - The first error of a delete in step 3 other than `ProfilePending` and `NotFound`, else
+    ///   `Error::BackupMissing` if a backup was missing. The other deletes ran.
+    ///
+    /// A session that the user deletes during the sync is ignored: it is not an error and it
+    /// does not count in the report.
     pub async fn sync_integration(
         &self,
         id: IntegrationId,
@@ -128,10 +141,17 @@ impl Leapp {
         }
     }
 
-    /// Syncs each integration that is online now, one after another, in workspace order
-    /// (F45-D14). An offline integration is skipped: this never starts a login.
+    /// Syncs each integration whose access token has more than `SSO_TOKEN_MARGIN` left, one
+    /// after another, in workspace order (F45-D14). Other integrations are skipped, also an
+    /// online one in the last `SSO_TOKEN_MARGIN` of its token: this never starts a login.
     ///
     /// This function does blocking file and keychain I/O. Call it from a task that may block.
+    ///
+    /// # Errors
+    ///
+    /// This function does not fail. Each synced integration has its own result, with the errors
+    /// of `sync_integration`; an error stops only the sync of that integration. A session that
+    /// the user deletes during the sync is ignored.
     pub async fn sync_all(
         &self,
         on_progress: &(dyn Fn(SyncProgress) + Send + Sync),
@@ -143,7 +163,7 @@ impl Leapp {
                 .ws
                 .integrations
                 .iter()
-                .filter(|i| i.is_online(now))
+                .filter(|i| token_is_usable(i.access_token_expiration, now))
                 .map(|i| i.id)
                 .collect()
         };

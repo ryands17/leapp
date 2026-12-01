@@ -10,7 +10,7 @@ pub(crate) use portal::{RoleKeys, role_credentials};
 
 use std::time::Duration;
 
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 
 use crate::model::IntegrationId;
 
@@ -57,4 +57,10 @@ pub struct SyncProgress {
 /// The secret store key of the access token of an integration (F45-D10).
 pub(crate) fn token_key(id: IntegrationId) -> String {
     format!("sso-token-{id}")
+}
+
+/// Whether an access token that ends at `expiration` has more than `SSO_TOKEN_MARGIN` left at
+/// `now`. If not, an action that needs the token logs in first (F45-D13).
+pub(crate) fn token_is_usable(expiration: Option<Timestamp>, now: Timestamp) -> bool {
+    expiration.is_some_and(|e| e.duration_since(now) > SSO_TOKEN_MARGIN)
 }

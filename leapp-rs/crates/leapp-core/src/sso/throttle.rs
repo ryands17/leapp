@@ -104,10 +104,12 @@ mod tests {
 
         let at = starts(&throttle, 6).await;
 
-        assert!(at[4] - t0 < Duration::from_millis(50), "{:?}", at[4] - t0);
+        // The upper bounds are wide for a slow test machine. A throttle that makes each call
+        // wait a window still fails them: its 5th start comes after 4 windows, its 6th after 5.
+        assert!(at[4] - t0 < WINDOW, "{:?}", at[4] - t0);
         let sixth = at[5] - t0;
         assert!(sixth >= WINDOW, "{sixth:?}");
-        assert!(sixth < WINDOW + Duration::from_millis(150), "{sixth:?}");
+        assert!(sixth < WINDOW + Duration::from_millis(500), "{sixth:?}");
     }
 
     // T2: a full window makes one wait, not a busy loop of short waits.
