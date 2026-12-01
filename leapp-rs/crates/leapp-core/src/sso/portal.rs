@@ -6,6 +6,7 @@ use aws_sdk_sso::config::timeout::TimeoutConfig;
 use aws_sdk_sso::config::{BehaviorVersion, Region};
 use aws_sdk_sso::operation::get_role_credentials::GetRoleCredentialsError;
 use aws_sdk_sso::operation::list_account_roles::ListAccountRolesError;
+use aws_sdk_sso::operation::list_accounts::ListAccountsError;
 use jiff::Timestamp;
 
 use super::throttle::Throttle;
@@ -47,22 +48,44 @@ impl Leapp {
     }
 }
 
-/// All accounts of the portal, page by page (`SSO_PAGE_SIZE`).
+/// The result of a portal list call that AWS answered.
+pub(crate) enum Listed<T> {
+    Items(T),
+    /// AWS refused the access token (`UnauthorizedException`, HTTP 401). The error holds the
+    /// message of AWS. A new login can fix this (spec 4.1, F45-D9).
+    Unauthorized(Error),
+}
+
+/// All accounts of the portal, page by page (`SSO_PAGE_SIZE`). An `UnauthorizedException`
+/// gives `Listed::Unauthorized`; each other error is `Err`.
 pub(crate) async fn list_accounts(
     client: &aws_sdk_sso::Client,
     token: &str,
-) -> Result<Vec<PortalAccount>> {
+) -> Result<Listed<Vec<PortalAccount>>> {
     let mut accounts = Vec::new();
     let mut next_token = None;
     loop {
-        let page = client
+        let sent = client
             .list_accounts()
             .access_token(token)
             .max_results(SSO_PAGE_SIZE)
             .set_next_token(next_token)
             .send()
-            .await
-            .map_err(|e| Error::Aws(aws_message(&e)))?;
+            .await;
+        let page = match sent {
+            Ok(page) => page,
+            Err(e) => {
+                let error = Error::Aws(aws_message(&e));
+                let unauthorized = e
+                    .as_service_error()
+                    .is_some_and(ListAccountsError::is_unauthorized_exception);
+                return if unauthorized {
+                    Ok(Listed::Unauthorized(error))
+                } else {
+                    Err(error)
+                };
+            }
+        };
         for a in page.account_list() {
             let Some(id) = a.account_id() else { continue };
             accounts.push(PortalAccount {
@@ -73,7 +96,7 @@ pub(crate) async fn list_accounts(
         }
         next_token = next_page(page.next_token());
         if next_token.is_none() {
-            return Ok(accounts);
+            return Ok(Listed::Items(accounts));
         }
     }
 }
@@ -81,13 +104,13 @@ pub(crate) async fn list_accounts(
 /// The names of all roles of `account_id`, page by page (`SSO_PAGE_SIZE`). Each call, each page
 /// and each retry, first passes `throttle`. A `TooManyRequestsException` is retried after each
 /// wait of `SSO_RETRY_BACKOFF`; the throttle error after the last wait is returned. Other errors
-/// are not retried (F45-D2).
+/// are not retried (F45-D2). An `UnauthorizedException` gives `Listed::Unauthorized`.
 pub(crate) async fn list_roles(
     client: &aws_sdk_sso::Client,
     token: &str,
     account_id: &str,
     throttle: &Throttle,
-) -> Result<Vec<String>> {
+) -> Result<Listed<Vec<String>>> {
     let mut roles = Vec::new();
     let mut next_token = None;
     loop {
@@ -105,6 +128,11 @@ pub(crate) async fn list_roles(
             match sent {
                 Ok(page) => break page,
                 Err(e) => {
+                    if e.as_service_error()
+                        .is_some_and(ListAccountRolesError::is_unauthorized_exception)
+                    {
+                        return Ok(Listed::Unauthorized(Error::Aws(aws_message(&e))));
+                    }
                     let throttled = e
                         .as_service_error()
                         .is_some_and(ListAccountRolesError::is_too_many_requests_exception);
@@ -123,7 +151,7 @@ pub(crate) async fn list_roles(
         );
         next_token = next_page(page.next_token());
         if next_token.is_none() {
-            return Ok(roles);
+            return Ok(Listed::Items(roles));
         }
     }
 }

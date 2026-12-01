@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{AppHarness, sso_session, synced_my_org, two_accounts};
+use common::{AppHarness, sso_session, synced_integration, synced_my_org, two_accounts};
 use fake_aws::FakeAccount;
 use leapp_app::Msg;
 use leapp_core::{IntegrationId, NewIntegration};
@@ -84,7 +84,7 @@ fn the_status_bar_shows_progress_and_the_result() {
     // The queue delays the roles of the 2nd account, not of the 1st.
     h.fake.delay_next("ListAccountRoles", Duration::ZERO);
     h.fake
-        .delay_next("ListAccountRoles", Duration::from_millis(500));
+        .delay_next("ListAccountRoles", Duration::from_millis(1500));
     let id = offline_integration(&mut h, "my-org");
     assert!(!h.has("status-bar"), "no status bar before a sync");
 
@@ -119,16 +119,37 @@ fn a_sync_error_shows_in_the_toast() {
     assert!(!h.has("status-bar"), "the error ends the progress line");
 }
 
+/// One tap syncs two online integrations and both fail: the toast holds both errors, in
+/// workspace order, joined with `; ` (the toast shows one message at a time).
+#[test]
+fn two_sync_errors_of_one_tap_share_the_toast() {
+    let mut h = AppHarness::new();
+    synced_integration(&mut h, "my-org");
+    synced_integration(&mut h, "other-org");
+    h.fake
+        .fail_next("ListAccounts", 403, "ForbiddenException", "no");
+    h.fake
+        .fail_next("ListAccounts", 403, "ForbiddenException", "denied");
+
+    h.tap("btn-sync-all");
+    h.settle_with(|h| h.has("toast-error"));
+
+    assert_eq!(
+        h.text_of("toast-error").as_deref(),
+        Some("Sync of my-org failed: no; Sync of other-org failed: denied")
+    );
+}
+
 /// A second tap on a sync while a sync of the integration runs starts no second sync: the
 /// toolbar button, then the `Sync` item of the integration menu. The `ListAccounts` call of the
-/// first sync waits 500 ms; a second sync would call `ListAccounts` at once.
+/// first sync waits 1500 ms; a second sync would call `ListAccounts` at once.
 #[test]
 fn a_second_tap_during_a_sync_starts_no_second_sync() {
     let mut h = AppHarness::new();
     let id = synced_my_org(&mut h);
     let before = h.fake.count("ListAccounts");
     h.fake
-        .delay_next("ListAccounts", Duration::from_millis(500));
+        .delay_next("ListAccounts", Duration::from_millis(1500));
 
     h.tap("btn-sync-all");
     h.tap("btn-sync-all");

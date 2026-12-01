@@ -3,7 +3,7 @@
 
 use uuid::Uuid;
 
-use super::portal::{list_accounts, list_roles};
+use super::portal::{Listed, list_accounts, list_roles};
 use super::throttle::Throttle;
 use super::{
     SSO_MAX_TPS, SSO_THROTTLE_WINDOW, SyncProgress, SyncReport, login_generation, token_is_usable,
@@ -37,6 +37,9 @@ impl Leapp {
     /// 1. Gets all accounts and their roles. The `ListAccountRoles` calls pass a throttle and
     ///    are retried when AWS throttles them (F45-D2). `on_progress` gets the number of
     ///    accounts done after each account. An error here changes nothing and is returned.
+    ///    If AWS refuses the token (`UnauthorizedException`), the token is forgotten, the
+    ///    integration logs in again one time and step 1 runs again from the start; a second
+    ///    refusal is returned (spec 4.1, as F45-D9 for `GetRoleCredentials`).
     /// 2. In one workspace save: a session with a match gets the account name and email in
     ///    place (its id, region, profile, status and chained sessions stay). A role with no
     ///    session gets a new `Inactive` session: name = account name, region = the
@@ -54,7 +57,9 @@ impl Leapp {
     /// # Errors
     ///
     /// - `Error::IntegrationNotFound`: there is no integration `id`.
-    /// - An error of the login, if there is no valid access token (see `sso_token`).
+    /// - An error of the login, if there is no valid access token or AWS refused it (see
+    ///   `sso_token`).
+    /// - The `Error::Aws` of a second `UnauthorizedException` after the login again.
     /// - An error of `ListAccounts` or `ListAccountRoles` (a throttle error after the last
     ///   retry). The workspace does not change.
     /// - `Error::IntegrationChanged`: a portal edit or a logout ran after the sync began. The
@@ -73,7 +78,6 @@ impl Leapp {
         // A portal edit or a logout after this point makes the fetch below stale: the save
         // then changes nothing (F45-D4).
         let generation = login_generation(&self.state.lock().unwrap(), id);
-        let token = self.sso_token(id).await?;
         let region = {
             let state = self.state.lock().unwrap();
             state
@@ -85,24 +89,18 @@ impl Leapp {
         };
         let client = self.portal_client(&region);
         let throttle = Throttle::new(SSO_MAX_TPS, SSO_THROTTLE_WINDOW);
-        let accounts = list_accounts(&client, &token).await?;
-        let total = accounts.len();
-        let mut candidates = Vec::new();
-        for (i, account) in accounts.into_iter().enumerate() {
-            for role_name in list_roles(&client, &token, &account.id, &throttle).await? {
-                candidates.push(Candidate {
-                    account_id: account.id.clone(),
-                    account_name: account.name.clone(),
-                    email: account.email.clone(),
-                    role_name,
-                });
+        let mut logged_in_again = false;
+        let candidates = loop {
+            let token = self.sso_token(id).await?;
+            match fetch(&client, &token, id, &throttle, on_progress).await? {
+                Listed::Items(candidates) => break candidates,
+                Listed::Unauthorized(e) if logged_in_again => return Err(e),
+                Listed::Unauthorized(_) => {
+                    self.forget_sso_token(id, &token)?;
+                    logged_in_again = true;
+                }
             }
-            on_progress(SyncProgress {
-                integration_id: id,
-                done: i + 1,
-                total,
-            });
-        }
+        };
 
         let diff = {
             let mut state = self.state.lock().unwrap();
@@ -156,6 +154,8 @@ impl Leapp {
     /// after another, in workspace order (F45-D14). Other integrations are skipped, also an
     /// online one in the last `SSO_TOKEN_MARGIN` of its token: this never starts a login.
     ///
+    /// The app does not call this; see `Ui::spawn_syncs` in `leapp-app`.
+    ///
     /// This function does blocking file and keychain I/O. Call it from a task that may block.
     ///
     /// # Errors
@@ -184,6 +184,43 @@ impl Leapp {
         }
         results
     }
+}
+
+/// Step 1 of a sync: all roles of all accounts of the portal, with `token`. Each
+/// `ListAccountRoles` call passes `throttle`. A refused token gives `Listed::Unauthorized`.
+async fn fetch(
+    client: &aws_sdk_sso::Client,
+    token: &str,
+    id: IntegrationId,
+    throttle: &Throttle,
+    on_progress: &(dyn Fn(SyncProgress) + Send + Sync),
+) -> Result<Listed<Vec<Candidate>>> {
+    let accounts = match list_accounts(client, token).await? {
+        Listed::Items(accounts) => accounts,
+        Listed::Unauthorized(e) => return Ok(Listed::Unauthorized(e)),
+    };
+    let total = accounts.len();
+    let mut candidates = Vec::new();
+    for (i, account) in accounts.into_iter().enumerate() {
+        let roles = match list_roles(client, token, &account.id, throttle).await? {
+            Listed::Items(roles) => roles,
+            Listed::Unauthorized(e) => return Ok(Listed::Unauthorized(e)),
+        };
+        for role_name in roles {
+            candidates.push(Candidate {
+                account_id: account.id.clone(),
+                account_name: account.name.clone(),
+                email: account.email.clone(),
+                role_name,
+            });
+        }
+        on_progress(SyncProgress {
+            integration_id: id,
+            done: i + 1,
+            total,
+        });
+    }
+    Ok(Listed::Items(candidates))
 }
 
 /// Step 2 of a sync on `ws`: updates the sessions of `id` with a match in place and adds a

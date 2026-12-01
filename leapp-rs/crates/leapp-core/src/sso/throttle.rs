@@ -83,7 +83,9 @@ mod tests {
         at
     }
 
-    // T1: no `max + 1` calls start in one window.
+    // T1: no `max + 1` calls start in one window. The test reads the time after `acquire`
+    // returns, so a start can show some ms late: the bound has a margin of 20 ms. A throttle
+    // with no limit still fails it: its starts are microseconds apart.
     #[tokio::test]
     async fn no_window_holds_more_than_max_starts() {
         let throttle = Throttle::new(5, WINDOW);
@@ -91,7 +93,12 @@ mod tests {
         let at = starts(&throttle, 11).await;
 
         for i in 0..at.len() - 5 {
-            assert!(at[i + 5] - at[i] >= WINDOW, "starts {i} and {}", i + 5);
+            let gap = at[i + 5] - at[i];
+            assert!(
+                gap >= WINDOW - Duration::from_millis(20),
+                "starts {i} and {} are {gap:?} apart",
+                i + 5
+            );
         }
     }
 

@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::future::Future;
+use std::task::Poll;
 use std::time::Duration;
 
 use common::{AppHarness, sso_session, two_accounts};
@@ -136,9 +138,24 @@ fn cancel_in_the_device_dialog_ends_the_login() {
     let mut h = AppHarness::new();
     let id = open_device_dialog(&mut h);
     // A second sync waits for the login in flight and gets its result (F45-D12): this reads
-    // the error of the core login directly.
+    // the error of the core login directly. Its first poll runs it up to its wait for the
+    // login slot (all steps before that wait are synchronous, and the login of the dialog holds
+    // the slot), so it is surely in the queue of the slot before the cancel.
     let leapp = h.leapp.clone();
-    let waiter = h.spawn(async move { leapp.sync_integration(id, &|_| {}).await });
+    let (queued_tx, queued_rx) = std::sync::mpsc::channel();
+    let waiter = h.spawn(async move {
+        let mut sync = std::pin::pin!(leapp.sync_integration(id, &|_| {}));
+        let first = std::future::poll_fn(|cx| Poll::Ready(sync.as_mut().poll(cx))).await;
+        queued_tx.send(first.is_pending()).unwrap();
+        match first {
+            Poll::Ready(result) => result,
+            Poll::Pending => sync.await,
+        }
+    });
+    assert!(
+        queued_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "the waiting sync did not wait for the login slot"
+    );
 
     h.wait_for_arming();
     h.tap("btn-device-cancel");

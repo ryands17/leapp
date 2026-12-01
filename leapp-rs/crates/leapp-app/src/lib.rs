@@ -456,12 +456,6 @@ pub(crate) async fn task_result<T>(
     })
 }
 
-/// One toast message from two or more error messages, joined with `; `. The toast shows one
-/// message at a time.
-pub(crate) fn join_errors(errors: &[String]) -> String {
-    errors.join("; ")
-}
-
 /// Reads all bridge messages. True if the state changed.
 pub fn poll(s: &mut Ui, t: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
@@ -836,11 +830,5 @@ mod tests {
             task_result::<()>(task, "save").await,
             Err(leapp_core::Error::Closing)
         ));
-    }
-
-    #[test]
-    fn errors_join_with_a_semicolon() {
-        assert_eq!(join_errors(&["a".into(), "b".into()]), "a; b");
-        assert_eq!(join_errors(&["a".into()]), "a");
     }
 }

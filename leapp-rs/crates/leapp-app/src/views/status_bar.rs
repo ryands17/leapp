@@ -9,7 +9,7 @@ use leapp_core::{Error, IntegrationId, Leapp, SyncProgress, SyncReport};
 use rune::{El, Tx, row, text};
 use rune_kit::Kit;
 
-use crate::{Msg, Ui};
+use crate::{Bridge, Msg, Ui};
 
 /// For how long, in seconds of `poll` time, the status bar shows the result of a sync.
 pub const SYNC_DONE_SECONDS: f64 = 5.0;
@@ -125,7 +125,12 @@ impl Ui {
         let bridge = self.bridge.clone();
         let rt = self.rt.clone();
         self.rt.spawn(async move {
-            let mut results = Vec::with_capacity(list.len());
+            // Sends `SyncDone` also if this task panics or stops, so `Ui::syncing` empties.
+            let mut done = SyncDoneOnDrop {
+                bridge: bridge.clone(),
+                ids,
+                results: Vec::with_capacity(list.len()),
+            };
             for (id, alias) in list {
                 if online_only && !is_online(&leapp, id) {
                     continue;
@@ -145,9 +150,9 @@ impl Ui {
                         leapp.sync_integration(id, &on_progress).await
                     })
                 };
-                results.push((alias, crate::task_result(task, "sync").await));
+                let result = crate::task_result(task, "sync").await;
+                done.results.push((alias, result));
             }
-            bridge.send(Msg::SyncDone { ids, results });
         });
     }
 
@@ -177,9 +182,27 @@ impl Ui {
             self.status.done(done_text(&reports), t);
         }
         if !errors.is_empty() {
-            self.show_error(crate::join_errors(&errors));
+            // The toast shows one message at a time.
+            self.show_error(errors.join("; "));
         }
         self.refresh();
+    }
+}
+
+/// Sends one [`Msg::SyncDone`] with the results so far when it is dropped: at the end of the
+/// sync task, and also if the task panics or the runtime stops it.
+struct SyncDoneOnDrop {
+    bridge: Bridge,
+    ids: Vec<IntegrationId>,
+    results: Vec<(String, leapp_core::Result<SyncReport>)>,
+}
+
+impl Drop for SyncDoneOnDrop {
+    fn drop(&mut self) {
+        self.bridge.send(Msg::SyncDone {
+            ids: std::mem::take(&mut self.ids),
+            results: std::mem::take(&mut self.results),
+        });
     }
 }
 

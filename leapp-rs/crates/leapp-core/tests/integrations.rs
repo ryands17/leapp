@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{FlakyStore, Harness, ManualClock, block_on, no_progress, two_accounts};
+use common::{FlakyStore, Gate, Harness, ManualClock, block_on, no_progress, two_accounts};
 use leapp_core::{
     Error, Field, IntegrationId, IntegrationUpdate, NewIamRoleChained, NewIntegration, Session,
     SessionId, SessionKind, SessionStatus, SyncProgress,
@@ -339,6 +339,86 @@ async fn delete_with_a_busy_session_keeps_the_integration() {
     let ws = h.leapp.workspace();
     assert!(ws.integration(id).is_some());
     assert!(ws.session(admin).is_some());
+}
+
+/// A sync that adds sessions while the delete removes the sessions of the integration stops the
+/// delete with `IntegrationChanged`: the integration and the new sessions stay (F45-D19).
+///
+/// No time race: two keychain gates hold the delete. `admin` is `Active` on `default`, so the
+/// logout in the delete stops it and reads its backup: gate 1 holds that read. `readonly` (on the
+/// profile `work`) starts while gate 1 holds, after the logout listed its active sessions, so the
+/// delete itself stops it and reads its backup: gate 2 holds that read, after the delete listed
+/// the sessions. The sync runs while gate 2 holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sync_during_the_delete_keeps_the_integration() {
+    let store = Arc::new(FlakyStore::default());
+    let (h, _clock) = Harness::with_store_and_manual_clock(store.clone()).await;
+    h.fake.set_sso_accounts(two_accounts());
+    let id = h.my_org();
+    h.leapp.sync_integration(id, &no_progress).await.unwrap();
+    let admin = sso_session(&h, id, "111111111111", "Admin");
+    let readonly = sso_session(&h, id, "111111111111", "ReadOnly");
+    h.leapp.change_profile(readonly, "work").await.unwrap();
+    std::fs::create_dir_all(h.home.path().join(".aws")).unwrap();
+    std::fs::write(
+        h.credentials_path(),
+        "[default]\naws_access_key_id = MYKEY\naws_secret_access_key = MYSECRET\n\n\
+         [work]\naws_access_key_id = WORKKEY\naws_secret_access_key = WORKSECRET\n",
+    )
+    .unwrap();
+    h.leapp.start(admin).await.unwrap();
+    let mut accounts = two_accounts();
+    accounts.push(fake_aws::FakeAccount::new(
+        "333333333333",
+        "test",
+        "test@example.com",
+        &["Admin"],
+    ));
+    let gate1 = store.block_next_get("aws-profile-backup-");
+
+    let leapp = &h.leapp;
+    let deleted = std::thread::scope(|scope| {
+        let deleter = scope.spawn(|| block_on(leapp.delete_integration(id)));
+        // If an assert below fails, the gates open, so the deleter ends and the test fails
+        // (it does not hang).
+        let _open1 = OpenOnDrop(gate1.clone());
+        gate1.wait_blocked();
+        // `block_on` cannot run on the test thread, which drives the test runtime.
+        let started = scope.spawn(|| block_on(leapp.start(readonly)));
+        started.join().unwrap().unwrap();
+        let gate2 = store.block_next_get("aws-profile-backup-");
+        let _open2 = OpenOnDrop(gate2.clone());
+        gate1.open();
+        gate2.wait_blocked();
+        h.fake.set_sso_accounts(accounts);
+        let synced = scope.spawn(|| block_on(leapp.sync_integration(id, &no_progress)));
+        let report = synced.join().unwrap().unwrap();
+        assert!(report.added >= 1, "{report:?}");
+        gate2.open();
+        deleter.join().unwrap()
+    });
+
+    assert!(
+        matches!(deleted, Err(Error::IntegrationChanged)),
+        "{deleted:?}"
+    );
+    let ws = h.leapp.workspace();
+    assert!(ws.integration(id).is_some());
+    let kept = sessions_of(&h, id);
+    assert!(
+        kept.iter().any(|s| matches!(&s.kind,
+            SessionKind::SsoRole { account_id, .. } if account_id == "333333333333")),
+        "the new session stays"
+    );
+}
+
+/// Opens the gate when it is dropped, also during a panic.
+struct OpenOnDrop(Gate);
+
+impl Drop for OpenOnDrop {
+    fn drop(&mut self) {
+        self.0.open();
+    }
 }
 
 #[tokio::test]

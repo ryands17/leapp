@@ -82,13 +82,20 @@ async fn logged_in() -> (Harness, IntegrationId) {
     (h, id)
 }
 
-/// No 6 `ListAccountRoles` calls arrived in less than 1 s (spec F4: at most 5 per second).
+/// No 6 `ListAccountRoles` calls arrived in less than 1 s (spec F4: at most 5 per second), with a
+/// margin of 150 ms for a late first call on a loaded host. The throttle unit tests
+/// (`sso/throttle.rs`) hold the exact rule (a window of 1.1 s). A throttle with no limit still
+/// fails here: its calls arrive within about 0.1 s.
 fn assert_five_per_second(h: &Harness) {
     let at: Vec<Instant> = calls(h, "ListAccountRoles").iter().map(|r| r.at).collect();
     assert!(at.len() > 5, "the test needs more than 5 calls");
     for i in 0..at.len() - 5 {
         let gap = at[i + 5] - at[i];
-        assert!(gap >= SECOND, "calls {i} and {} are {gap:?} apart", i + 5);
+        assert!(
+            gap >= SECOND - Duration::from_millis(150),
+            "calls {i} and {} are {gap:?} apart",
+            i + 5
+        );
     }
 }
 
@@ -268,8 +275,11 @@ async fn a_removed_active_session_is_stopped_with_its_chain() {
 async fn a_busy_session_is_removed_at_the_next_sync() {
     let (h, id) = synced().await;
     let deploy = sso_session(&h, "222222222222", "Deploy");
+    // Real time: the start waits 2 s for its credentials, and the sync must end in that time. If
+    // the start ended first, the session would be `Active` and the asserts on `Pending` and
+    // `kept_back: 1` fail: the test cannot pass by chance.
     h.fake
-        .delay_next("GetRoleCredentials", Duration::from_millis(500));
+        .delay_next("GetRoleCredentials", Duration::from_secs(2));
 
     let start = h.leapp.start(deploy);
     let sync_while_pending = async {

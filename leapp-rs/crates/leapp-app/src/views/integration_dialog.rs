@@ -1,6 +1,7 @@
 //! The add and edit integration dialog (spec 14.6, design 4.1): alias, portal URL, portal region
-//! and the region for new sessions of an AWS SSO integration. The type chooser, the `⊕` of the sidebar and the empty state open it to
-//! add; the `Edit` item of the integration menu opens it to edit.
+//! and the region for new sessions of an AWS SSO integration. The type chooser, the `⊕` of the
+//! sidebar and the empty state open it to add; the `Edit` item of the integration menu opens it
+//! to edit.
 
 use leapp_core::{Error, Field, IntegrationId, IntegrationUpdate, NewIntegration};
 use rune::{El, TextEdit, Tx, col, row, text};
@@ -15,8 +16,8 @@ const DIALOG_WIDTH: f32 = 560.0;
 const NO_SESSION_REGION: &str = "None (use default region)";
 
 /// The help text under the session region select (design 4.1).
-const SESSION_REGION_HELP: &str = "New sessions from a sync get this region. To change existing sessions, use Set region for \
-     all sessions.";
+const SESSION_REGION_HELP: &str = "New sessions from a sync get this region. To change existing \
+     sessions, use Set region for all sessions.";
 
 /// The fields of the dialog, and whether it is open. It holds no secrets.
 #[derive(Debug, Default)]

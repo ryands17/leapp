@@ -101,9 +101,9 @@ Run all commands in `leapp-rs/`.
   Toolbar and main pane: `btn-sync-all`, `btn-empty-add-integration`, `status-bar`,
   `cell-role-<id>`. Type chooser: `btn-type-aws-sso`. Integration form: `dlg-integration`
   (rune-kit `Dialog` key `dlg-intg`), `fld-alias`, `fld-portal-url`, `sel-portal-region`,
-  `sel-session-region` (option `sel-session-region-option-none`), `txt-session-region-help`,
-  `err-alias`, `err-portal-url`, `err-portal-region`, `err-session-region`,
-  `err-integration-form`, `btn-integration-submit`, `btn-integration-cancel`. Device-code dialog:
+  `txt-session-region-help`, `err-alias`, `err-portal-url`, `err-portal-region`,
+  `err-session-region`, `err-integration-form`, `btn-integration-submit`,
+  `btn-integration-cancel`. Device-code dialog:
   `dlg-device-code` (rune-kit `Dialog` key `device-code`), `txt-user-code`,
   `btn-device-open-browser`, `btn-device-cancel`. Delete integration: `dlg-delete-integration`
   (rune-kit `Dialog` key `dlg-del-intg`), `btn-delete-integration-yes`,
@@ -153,8 +153,8 @@ Run all commands in `leapp-rs/`.
   holds the integrations of a sync in flight: a second tap on a sync of one of them is ignored.
   One tap gives one `Msg::SyncDone` with all results. `status-bar` shows the progress, then the
   result for `SYNC_DONE_SECONDS` (5 s of `poll` time). A core task in the app uses
-  `crate::task_result` (a panic gives an error), and two or more errors for one toast use
-  `crate::join_errors`.
+  `crate::task_result` (a panic gives an error), and two or more errors for one toast are joined
+  with `; `.
 - `Config::new` uses a `RecordingOpener`: it records the URL and opens no browser. Only `main.rs`
   sets `SystemOpener`, and only for a run with a window.
 - The device-code question has no answer: core drops its `show_device_code` future when the login
