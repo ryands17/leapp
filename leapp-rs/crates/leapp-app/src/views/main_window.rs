@@ -2,7 +2,7 @@
 //! (spec 14.1).
 
 use leapp_core::{Session, SessionFilter, SessionKind, SessionStatus, Workspace};
-use rune::{Color, El, Icon, ScrollSpec, col, el, hairline, oklch, row, text};
+use rune::{Color, El, Icon, ScrollSpec, col, el, hairline, icon, oklch, row, text};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Spinner, TextInput};
 
 use super::row_menu::MENU_BUTTON_WIDTH;
@@ -45,6 +45,13 @@ static SYNC: Icon = Icon {
     name: "leapp-sync",
     view: 16.0,
     body: r#"<path d="M13.5 8A5.5 5.5 0 0 1 3.6 11.3M2.5 8A5.5 5.5 0 0 1 12.4 4.7" stroke="currentColor" stroke-linecap="round"/><path d="M12.6 2V4.9H9.7M3.4 14V11.1H6.3" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// The pin beside the name of a pinned session: a pushpin.
+static PIN: Icon = Icon {
+    name: "leapp-pin",
+    view: 16.0,
+    body: r#"<path d="M9.5 2L14 6.5L12 7L10.5 9.5L10.5 12L4 5.5L6.5 5.5L9 4Z" stroke="currentColor" stroke-linejoin="round"/><path d="M6.5 9.5L2.5 13.5" stroke="currentColor" stroke-linecap="round"/>"#,
 };
 
 /// Leapp's IAM User chip colour.
@@ -259,6 +266,12 @@ fn session_row(ws: &Workspace, s: &Session, menu: El, k: &Kit) -> El {
         .font(k.ty.ui)
         .color(k.c.text_base)
         .truncate();
+    let pin = ws.is_pinned(id).then(|| {
+        icon(&PIN, 14.0)
+            .key(format!("pin-{id}"))
+            .label("Pinned")
+            .color(k.c.text_muted)
+    });
     let provider = chip(
         format!("cell-provider-{id}"),
         provider_label(&s.kind),
@@ -283,7 +296,15 @@ fn session_row(ws: &Workspace, s: &Session, menu: El, k: &Kit) -> El {
         .px(TABLE_PADDING_X)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
-        .child(row().grow(1.0).min_w(SESSION_MIN_WIDTH).child(name))
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(SESSION_MIN_WIDTH)
+                .center_y()
+                .gap(6.0)
+                .child(name)
+                .children(pin),
+        )
         .child(row().w(ROLE_WIDTH).children(s.role_name().map(|role| {
             text(role.to_string())
                 .key(format!("cell-role-{id}"))

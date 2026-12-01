@@ -172,6 +172,7 @@ fn the_menu_has_the_new_order() {
             "Start session",
             "Change region…",
             "Change named profile…",
+            "Pin",
             "Copy account number",
             "Edit session",
             "Delete session"

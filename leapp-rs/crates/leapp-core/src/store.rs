@@ -26,8 +26,11 @@ pub fn load(path: &Path) -> Result<Workspace> {
             u32::try_from(version).unwrap_or(u32::MAX),
         ));
     }
-    match serde_json::from_value(value) {
-        Ok(ws) => Ok(ws),
+    match serde_json::from_value::<Workspace>(value) {
+        Ok(mut ws) => {
+            ws.drop_dead_pins();
+            Ok(ws)
+        }
         Err(_) => move_aside(path),
     }
 }

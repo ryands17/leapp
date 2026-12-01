@@ -326,6 +326,7 @@ impl Leapp {
             }
             let mut next = state.ws.clone();
             next.sessions.retain(|s| !removed.contains(&s.id));
+            next.pinned.retain(|p| !removed.contains(p));
             store::save(&self.workspace_path, &next)?;
             state.ws = next;
             for i in &removed {

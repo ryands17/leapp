@@ -1,6 +1,6 @@
 //! The menu of a session row: its `⋯` button, or a right-click on the row, opens it.
 
-use leapp_core::{Session, SessionKind, SessionStatus};
+use leapp_core::{Session, SessionId, SessionKind, SessionStatus};
 use rune::{El, Icon, Tx};
 use rune_kit::{IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement};
 
@@ -16,6 +16,14 @@ pub(crate) static ELLIPSIS: Icon = Icon {
     view: 16.0,
     body: r#"<circle cx="3.5" cy="8" r="1.25" fill="currentColor"/><circle cx="8" cy="8" r="1.25" fill="currentColor"/><circle cx="12.5" cy="8" r="1.25" fill="currentColor"/>"#,
 };
+
+impl Ui {
+    /// Pins or unpins the session `id` off the render thread. An error shows in the toast.
+    fn set_pinned(&mut self, id: SessionId, pinned: bool) {
+        let leapp = self.leapp.clone();
+        self.run(async move { leapp.set_pinned(id, pinned) });
+    }
+}
 
 /// The `⋯` button of the row of `session`, keyed `row-menu-<id>`. If the menu of this session is
 /// open, also adds the menu (keyed `menu-<id>`) to `layer`.
@@ -37,17 +45,17 @@ pub(crate) fn build(s: &Ui, session: &Session, k: &Kit, layer: &mut Vec<El>) -> 
         menu = menu.at(p.x, p.y);
     }
     if open.is_some() {
-        for item in items(session) {
+        for item in items(session, s.ws.is_pinned(id)) {
             menu = menu.item(item);
         }
     }
     menu.build(k, layer)
 }
 
-/// The items, in this order (spec 14.3 without the F6 and F7 items): Start or Stop, Change
-/// region, Change named profile, Copy account number, Copy role ARN (chained and SSO Role
+/// The items, in this order (spec 14.3 without the F6 and F7 items, but with Pin): Start or Stop, Change
+/// region, Change named profile, Pin or Unpin, Copy account number, Copy role ARN (chained and SSO Role
 /// sessions), Edit (not for SSO Role sessions: a sync makes them), Delete.
-fn items(session: &Session) -> Vec<MenuItem> {
+fn items(session: &Session, pinned: bool) -> Vec<MenuItem> {
     let id = session.id;
     // A pending session can not start, stop or change now.
     let pending = session.status == SessionStatus::Pending;
@@ -72,6 +80,10 @@ fn items(session: &Session) -> Vec<MenuItem> {
             s.close_menu();
             change_dialogs::open_profile(s, id);
         });
+    let pin = MenuItem::new(if pinned { "Unpin" } else { "Pin" }).on_select(move |s: &mut Ui| {
+        s.close_menu();
+        s.set_pinned(id, !pinned);
+    });
     let edit = MenuItem::new("Edit session").on_select(move |s: &mut Ui| {
         s.close_menu();
         s.open_edit(id);
@@ -108,7 +120,7 @@ fn items(session: &Session) -> Vec<MenuItem> {
             tx.copy(arn.clone());
         })
     });
-    let mut items = vec![toggle, region, profile, copy];
+    let mut items = vec![toggle, region, profile, pin, copy];
     items.extend(copy_role_arn);
     if editable {
         items.push(edit);

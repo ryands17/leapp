@@ -6,6 +6,7 @@ mod error;
 mod filter;
 mod integrations;
 mod model;
+mod pins;
 mod profiles;
 mod refresh;
 pub mod regions;

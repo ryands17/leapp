@@ -60,16 +60,9 @@ impl AppHarness {
         let store = Arc::new(FlakyStore::default());
         let secrets = store.inner.clone();
         let bridge = Bridge::new();
-        let prompter = Arc::new(UiPrompter::new(bridge.clone()));
         let clock = Arc::new(ManualClock::default());
-        let mut config = Config::new(home.path().to_path_buf(), store.clone(), prompter);
-        config.endpoints.sts = Some(fake.url());
-        config.endpoints.sso = Some(fake.url());
-        config.endpoints.sso_oidc = Some(fake.url());
-        config.clock = clock.clone();
         let opener = Arc::new(RecordingOpener::default());
-        config.opener = opener.clone();
-        config.sleeper = Arc::new(ShortSleeper);
+        let config = Self::config(&home, &fake, &store, &bridge, &clock, &opener);
         let leapp = Arc::new(Leapp::open(config).unwrap());
         let out = before(&leapp);
 
@@ -93,6 +86,66 @@ impl AppHarness {
         };
         h.frames(1);
         (h, out)
+    }
+
+    fn config(
+        home: &TempDir,
+        fake: &FakeAws,
+        store: &Arc<FlakyStore>,
+        bridge: &Bridge,
+        clock: &Arc<ManualClock>,
+        opener: &Arc<RecordingOpener>,
+    ) -> Config {
+        let prompter = Arc::new(UiPrompter::new(bridge.clone()));
+        let mut config = Config::new(home.path().to_path_buf(), store.clone(), prompter);
+        config.endpoints.sts = Some(fake.url());
+        config.endpoints.sso = Some(fake.url());
+        config.endpoints.sso_oidc = Some(fake.url());
+        config.clock = clock.clone();
+        config.opener = opener.clone();
+        config.sleeper = Arc::new(ShortSleeper);
+        config
+    }
+
+    /// Drops the `Leapp` and the `Ui` without `shutdown` and opens new ones on the same home,
+    /// secret store, fake AWS and clock: a restart of the app.
+    pub fn reopen(self) -> AppHarness {
+        let AppHarness {
+            home,
+            fake,
+            secrets,
+            store,
+            leapp,
+            clock,
+            opener,
+            bridge,
+            rt,
+            clipboard,
+            tokio,
+        } = self;
+        drop(rt);
+        drop(leapp);
+        let config = Self::config(&home, &fake, &store, &bridge, &clock, &opener);
+        let leapp = Arc::new(Leapp::open(config).unwrap());
+        let ui = Ui::new(leapp.clone(), tokio.handle().clone(), bridge.clone());
+        let mut rt = Runtime::new(ui, leapp_app::view, SIZE, Env::new(false, 1.0));
+        rt.poll = Some(leapp_app::poll);
+        rt.use_clipboard(&clipboard);
+        let mut h = AppHarness {
+            home,
+            fake,
+            secrets,
+            store,
+            leapp,
+            clock,
+            opener,
+            bridge,
+            rt,
+            clipboard,
+            tokio,
+        };
+        h.frames(1);
+        h
     }
 
     /// Runs `f` to the end on the harness's tokio runtime.

@@ -32,6 +32,13 @@ pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>, top: f32) -> El {
         .px(10.0)
         .on_press(|s: &mut Ui| s.set_filter(SessionFilter::default()))
         .child(text("All Sessions").font(k.ty.ui).color(k.c.text_base));
+    let pinned = nav_item(k, nav == Some(Nav::Pinned))
+        .key("nav-pinned")
+        .role("button")
+        .label("Pinned")
+        .px(10.0)
+        .on_press(|s: &mut Ui| s.set_filter(SessionFilter::only_pinned()))
+        .child(text("Pinned").font(k.ty.ui).color(k.c.text_base));
     let add = IconButton::new(&PLUS_CIRCLE)
         .variant(IconButtonVariant::Ghost)
         .label("Add AWS SSO integration")
@@ -61,6 +68,7 @@ pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>, top: f32) -> El {
         .fill(k.c.layer_01)
         .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_muted)
         .child(all_sessions)
+        .child(pinned)
         .child(header);
     for integration in &s.ws.integrations {
         let selected = nav == Some(Nav::Integration(integration.id));

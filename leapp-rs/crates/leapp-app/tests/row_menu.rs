@@ -73,6 +73,7 @@ fn the_menu_starts_and_stops() {
             "Start session",
             "Change region…",
             "Change named profile…",
+            "Pin",
             "Copy account number",
             "Edit session",
             "Delete session"
@@ -251,6 +252,7 @@ fn copy_role_arn_and_account_of_a_chained_session() {
             "Start session",
             "Change region…",
             "Change named profile…",
+            "Pin",
             "Copy account number",
             "Copy role ARN",
             "Edit session",
@@ -323,6 +325,7 @@ fn an_sso_row_menu_has_no_edit() {
             "Start session",
             "Change region…",
             "Change named profile…",
+            "Pin",
             "Copy account number",
             "Copy role ARN",
             "Delete session"
