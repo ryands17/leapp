@@ -96,11 +96,7 @@ fn save(s: &mut Ui, _tx: &mut Tx) {
     };
     // Always send a result, also if the task panics: else the dialog stays locked.
     s.rt.spawn(async move {
-        let result = task.await.unwrap_or_else(|_| {
-            Err(Error::Io(std::io::Error::other(
-                "the change stopped unexpectedly; try again",
-            )))
-        });
+        let result = crate::task_result(task, "change").await;
         bridge.send(Msg::ChangeDone { token, result });
     });
 }

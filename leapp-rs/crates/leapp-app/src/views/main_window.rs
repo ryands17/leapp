@@ -39,6 +39,13 @@ static PLUS_CIRCLE: Icon = Icon {
     body: r#"<circle cx="8" cy="8" r="6.5" stroke="currentColor"/><path d="M8 5V11M5 8H11" stroke="currentColor" stroke-linecap="round"/>"#,
 };
 
+/// The ⟳ of the toolbar: two arrows in a circle.
+static SYNC: Icon = Icon {
+    name: "leapp-sync",
+    view: 16.0,
+    body: r#"<path d="M13.5 8A5.5 5.5 0 0 1 3.6 11.3M2.5 8A5.5 5.5 0 0 1 12.4 4.7" stroke="currentColor" stroke-linecap="round"/><path d="M12.6 2V4.9H9.7M3.4 14V11.1H6.3" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 /// Leapp's IAM User chip colour.
 fn orange() -> Color {
     oklch(0.75, 0.17, 60.0)
@@ -56,7 +63,7 @@ pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         .h_full()
         .min_w(0.0)
         .fill(k.c.bg_base)
-        .child(toolbar(k))
+        .child(toolbar(s, k))
         .child(hairline(k.c.border_muted));
     main = if s.ws.sessions.is_empty() {
         main.child(empty_state(k))
@@ -66,6 +73,9 @@ pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some(message) = &s.error {
         main = main.child(error_toast(message, k));
     }
+    if let Some(bar) = super::status_bar::view(s, k) {
+        main = main.child(bar);
+    }
     row()
         .w_full()
         .h_full()
@@ -74,7 +84,7 @@ pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(main)
 }
 
-fn toolbar(k: &Kit) -> El {
+fn toolbar(s: &Ui, k: &Kit) -> El {
     let create = IconButton::new(&PLUS_CIRCLE)
         .variant(IconButtonVariant::Ghost)
         .label("Add session")
@@ -87,12 +97,22 @@ fn toolbar(k: &Kit) -> El {
         .on_press(super::settings_dialog::open)
         .build(k)
         .key("btn-settings");
+    // Syncs the online integrations (F45-D14). Disabled while no integration is online.
+    let sync = IconButton::new(&SYNC)
+        .variant(IconButtonVariant::Ghost)
+        .label("Sync integrations")
+        .disabled(!s.can_sync_all())
+        .on_press(|s: &mut Ui| s.sync_all())
+        .build(k)
+        .key("btn-sync-all");
     row()
         .w_full()
         .h(TOOLBAR_HEIGHT)
         .px(16.0)
+        .gap(4.0)
         .center_y()
         .child(create)
+        .child(sync)
         .child(el().grow(1.0))
         .child(settings)
 }

@@ -191,11 +191,7 @@ fn save_rename(s: &mut Ui, _tx: &mut Tx) {
         s.rt.spawn(async move { leapp.rename_profile(profile_id, &name).await });
     // Always send a result, also if the task panics: else the field stays locked.
     s.rt.spawn(async move {
-        let result = task.await.unwrap_or_else(|_| {
-            Err(Error::Io(std::io::Error::other(
-                "the rename stopped unexpectedly; try again",
-            )))
-        });
+        let result = crate::task_result(task, "rename").await;
         bridge.send(Msg::RenameDone { token, result });
     });
 }

@@ -8,7 +8,7 @@ use leapp_core::{Leapp, RefreshReport};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
-use crate::{Bridge, Msg};
+use crate::{Bridge, Msg, join_errors};
 
 /// Calls `leapp.refresh_tick()` on `rt` every `every`, the first time at once. Each failed
 /// session gives one [`Msg::Failed`]; a report that is not empty also gives [`Msg::Refreshed`].
@@ -66,6 +66,6 @@ fn failure_messages(report: &RefreshReport) -> Vec<String> {
     }
     sessions
         .into_iter()
-        .map(|(_, name, errors)| format!("Refresh of {name} failed: {}", errors.join("; ")))
+        .map(|(_, name, errors)| format!("Refresh of {name} failed: {}", join_errors(&errors)))
         .collect()
 }

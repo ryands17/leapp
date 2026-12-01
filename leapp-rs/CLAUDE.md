@@ -117,6 +117,13 @@ Run all commands in `leapp-rs/`.
   `state` is held) and take `state` only for the short checks. `save_parent_token`
   (`sessions/iam_user.rs`) and the key change of `update_iam_user` (`sessions/edit.rs`) do this
   for the key generation check (F1-R4). F4 (SSO tokens) uses the same rule.
+- F4 sync in the app (`views/status_bar.rs`): `btn-sync-all` (toolbar, disabled while no
+  integration is online) and the integration menu sync go through `Ui::spawn_syncs`. `Ui::syncing`
+  holds the integrations of a sync in flight: a second tap on a sync of one of them is ignored.
+  One tap gives one `Msg::SyncDone` with all results. `status-bar` shows the progress, then the
+  result for `SYNC_DONE_SECONDS` (5 s of `poll` time). A core task in the app uses
+  `crate::task_result` (a panic gives an error), and two or more errors for one toast use
+  `crate::join_errors`.
 - `aws-sdk-sts` needs the `rt-tokio` feature. Without it, the client panics at build time.
 - The pinned `aws-sdk-sts` uses the Query protocol (form body, `Action=...`).
   `fake-aws` answers in that protocol.

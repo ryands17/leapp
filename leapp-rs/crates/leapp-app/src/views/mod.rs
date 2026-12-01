@@ -14,4 +14,5 @@ pub(crate) mod overwrite_dialog;
 pub(crate) mod row_menu;
 pub(crate) mod settings_dialog;
 pub(crate) mod sidebar;
+pub(crate) mod status_bar;
 pub(crate) mod type_chooser;

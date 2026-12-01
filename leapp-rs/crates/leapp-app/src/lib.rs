@@ -125,6 +125,11 @@ pub struct Ui {
     change: views::change_dialogs::ChangeState,
     /// The Settings dialog.
     settings: views::settings_dialog::SettingsState,
+    /// The integrations that a sync of the UI syncs now, or will sync in this run of the
+    /// toolbar. A tap on a sync of one of them starts no second sync.
+    syncing: HashSet<IntegrationId>,
+    /// The line of the status bar.
+    status: views::status_bar::StatusLine,
     /// The background refresh loop. `on_close` stops it.
     refresh_loop: Option<tokio::task::AbortHandle>,
 }
@@ -155,6 +160,8 @@ impl Ui {
             delete: None,
             change: Default::default(),
             settings: Default::default(),
+            syncing: HashSet::new(),
+            status: Default::default(),
             refresh_loop: None,
         }
     }
@@ -315,7 +322,10 @@ impl Ui {
                 let task = self.rt.spawn(async move { leapp.start(id).await });
                 // Always send `StartDone`, also if the task panics: else the row stays Pending.
                 self.rt.spawn(async move {
-                    let error = start_result(task).await.err().map(|e| e.to_string());
+                    let error = task_result(task, "start")
+                        .await
+                        .err()
+                        .map(|e| e.to_string());
                     bridge.send(Msg::StartDone { id, error });
                 });
             }
@@ -428,15 +438,24 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     root(main, layer)
 }
 
-/// The result of the start task. A task that panics or is cancelled gives an error.
-async fn start_result(
-    task: tokio::task::JoinHandle<leapp_core::Result<()>>,
-) -> leapp_core::Result<()> {
+/// The result of the core `task` of the operation `what` (such as `save`). A task that panics
+/// or is cancelled gives the error "the <what> stopped unexpectedly; try again". The caller
+/// sends the result to the UI, so that the UI never waits for a task that is gone.
+pub(crate) async fn task_result<T>(
+    task: tokio::task::JoinHandle<leapp_core::Result<T>>,
+    what: &'static str,
+) -> leapp_core::Result<T> {
     task.await.unwrap_or_else(|_| {
-        Err(leapp_core::Error::Io(std::io::Error::other(
-            "the start stopped unexpectedly; try again",
-        )))
+        Err(leapp_core::Error::Io(std::io::Error::other(format!(
+            "the {what} stopped unexpectedly; try again"
+        ))))
     })
+}
+
+/// One toast message from two or more error messages, joined with `; `. The toast shows one
+/// message at a time.
+pub(crate) fn join_errors(errors: &[String]) -> String {
+    errors.join("; ")
 }
 
 /// Reads all bridge messages. True if the state changed.
@@ -467,7 +486,8 @@ pub fn poll(s: &mut Ui, t: f64, tx: &mut Tx) -> bool {
                 // The new integration shows in the sidebar.
                 s.refresh();
             }
-            Msg::SyncDone { alias, result } => s.sync_done(&alias, result),
+            Msg::SyncProgress { alias, done, total } => s.status.progress(&alias, done, total),
+            Msg::SyncDone { ids, results } => s.sync_done(&ids, results, t),
             Msg::StartDone { id, error } => {
                 s.starting.remove(&id);
                 if let Some(message) = error {
@@ -529,6 +549,7 @@ pub fn poll(s: &mut Ui, t: f64, tx: &mut Tx) -> bool {
         changed |= arm(&mut ask.since, &mut ask.armed, t, tx);
     }
     changed |= s.arm_delete_integration(t, tx);
+    changed |= s.status.expire(t, tx);
     if s.error.is_some() {
         let since = *s.error_since.get_or_insert(t);
         let left = TOAST_SECONDS - (t - since);
@@ -720,14 +741,28 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_panicking_start_gives_an_error() {
+    async fn a_panicking_task_gives_an_error() {
         let task = tokio::spawn(async { panic!("the core call panics") });
-        let err = start_result(task).await.expect_err("an error");
+        let err: leapp_core::Error = task_result::<()>(task, "start")
+            .await
+            .expect_err("an error");
         assert_eq!(err.to_string(), "the start stopped unexpectedly; try again");
     }
 
     #[tokio::test]
-    async fn a_finished_start_keeps_its_result() {
-        assert!(start_result(tokio::spawn(async { Ok(()) })).await.is_ok());
+    async fn a_finished_task_keeps_its_result() {
+        let task = tokio::spawn(async { Ok(()) });
+        assert!(task_result(task, "start").await.is_ok());
+        let task = tokio::spawn(async { Err(leapp_core::Error::Closing) });
+        assert!(matches!(
+            task_result::<()>(task, "save").await,
+            Err(leapp_core::Error::Closing)
+        ));
+    }
+
+    #[test]
+    fn errors_join_with_a_semicolon() {
+        assert_eq!(join_errors(&["a".into(), "b".into()]), "a; b");
+        assert_eq!(join_errors(&["a".into()]), "a");
     }
 }

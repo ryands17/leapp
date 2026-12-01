@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use leapp_core::{DeviceCode, Error, Prompter, SyncReport};
+use leapp_core::{DeviceCode, Error, IntegrationId, Prompter, SyncReport};
 use rune::Waker;
 use tokio::sync::oneshot;
 
@@ -64,10 +64,19 @@ pub enum Msg {
         token: u64,
         result: Result<(), Error>,
     },
-    /// The sync of the integration `alias` ended.
-    SyncDone {
+    /// The sync of the integration `alias` got the roles of `done` of its `total` accounts.
+    SyncProgress {
         alias: String,
-        result: Result<SyncReport, Error>,
+        done: usize,
+        total: usize,
+    },
+    /// A sync of the integrations `ids` ended: one tap of a sync (the toolbar or the
+    /// integration menu). `results` has the result of each synced integration, with its
+    /// alias, in sync order. An integration of `ids` with no result was not synced (it went
+    /// offline before its turn).
+    SyncDone {
+        ids: Vec<IntegrationId>,
+        results: Vec<(String, Result<SyncReport, Error>)>,
     },
 }
 

@@ -1,12 +1,12 @@
 //! The `⋯` menu of an integration in the sidebar (spec 14.2): `Log in and sync` (or `Sync`),
 //! `Log out`, `Edit` and `Delete`, and the work behind each item.
 
-use leapp_core::{Error, Integration, IntegrationId, SyncReport};
+use leapp_core::{Integration, IntegrationId};
 use rune::{El, Tx};
 use rune_kit::{IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement};
 
 use super::row_menu::ELLIPSIS;
-use crate::{Msg, Ui};
+use crate::Ui;
 
 /// The open question "delete this integration?".
 pub(crate) struct DeleteIntegrationAsk {
@@ -41,38 +41,6 @@ impl Ui {
 
     pub(crate) fn set_filter(&mut self, filter: Option<IntegrationId>) {
         self.filter = filter;
-    }
-
-    /// Syncs the integration `id` off the render thread; core logs in first if it has no valid
-    /// token. [`Msg::SyncDone`] gives the result, also if the task panics.
-    pub(crate) fn sync_integration(&mut self, id: IntegrationId) {
-        let Some(alias) = self.ws.integration(id).map(|i| i.alias.clone()) else {
-            return;
-        };
-        let leapp = self.leapp.clone();
-        let task = self
-            .rt
-            .spawn(async move { leapp.sync_integration(id, &|_| {}).await });
-        let bridge = self.bridge.clone();
-        self.rt.spawn(async move {
-            let result = task.await.unwrap_or_else(|_| {
-                Err(Error::Io(std::io::Error::other(
-                    "the sync stopped unexpectedly; try again",
-                )))
-            });
-            bridge.send(Msg::SyncDone { alias, result });
-        });
-    }
-
-    /// The end of the sync of the integration `alias`: an error shows in the toast.
-    pub(crate) fn sync_done(&mut self, alias: &str, result: leapp_core::Result<SyncReport>) {
-        match result {
-            Ok(_) => {}
-            // A cancel by the user needs no more words.
-            Err(e @ Error::SsoLoginCancelled) => self.show_error(e.to_string()),
-            Err(e) => self.show_error(format!("Sync of {alias} failed: {e}")),
-        }
-        self.refresh();
     }
 
     /// Logs out of the integration `id` off the render thread: core deletes the token and stops

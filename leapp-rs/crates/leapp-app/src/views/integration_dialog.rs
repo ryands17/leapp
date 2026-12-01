@@ -165,11 +165,7 @@ fn submit(s: &mut Ui, _tx: &mut Tx) {
     let bridge = s.bridge.clone();
     // Always send a result, also if the task panics: else the form stays locked.
     s.rt.spawn(async move {
-        let result = task.await.unwrap_or_else(|_| {
-            Err(Error::Io(std::io::Error::other(
-                "the save stopped unexpectedly; try again",
-            )))
-        });
+        let result = crate::task_result(task, "save").await;
         bridge.send(Msg::IntegrationDone { token, result });
     });
 }
