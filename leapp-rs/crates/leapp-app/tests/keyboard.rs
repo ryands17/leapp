@@ -246,3 +246,62 @@ fn modifier_keys_do_not_drive_the_table() {
     h.frames(10);
     assert_eq!(starts(&h), 0);
 }
+
+fn cmd() -> Mods {
+    Mods {
+        cmd: true,
+        ..Mods::default()
+    }
+}
+
+#[test]
+fn cmd_f_works_after_a_reopen() {
+    let (h, [_, b, _]) = three();
+    let mut h = h.reopen();
+    h.press_with(Key::Text("f".into()), cmd());
+    h.type_text("b");
+    assert_eq!(h.rt.state.filter().search, "b");
+    assert_eq!(h.row_keys(), vec![format!("row-{b}")]);
+}
+
+#[test]
+fn cmd_f_does_nothing_in_the_settings_dialog() {
+    let (mut h, _) = three();
+    h.tap("btn-settings");
+    assert!(h.has("dlg-settings"));
+    let before = h.focused();
+    h.press_with(Key::Text("f".into()), cmd());
+    assert_ne!(h.focused().as_deref(), Some("fld-search"));
+    assert_eq!(h.focused(), before, "the focus stays where it was");
+    h.type_text("zz");
+    assert_eq!(h.rt.state.filter().search, "");
+}
+
+#[test]
+fn cmd_f_does_nothing_in_the_create_dialog() {
+    let (mut h, _) = three();
+    h.open_iam_user_form();
+    h.tap("fld-name");
+    let before = h.focused();
+    h.press_with(Key::Text("f".into()), cmd());
+    assert_eq!(h.focused(), before, "the focus stays where it was");
+    h.type_text("zz");
+    assert_eq!(h.rt.state.filter().search, "");
+    assert_eq!(h.text_of("fld-name").as_deref(), Some("zz"));
+}
+
+#[test]
+fn down_and_enter_start_the_selected_session() {
+    let (mut h, [a, _, _]) = three();
+    assert_eq!(h.rt.state.selected(), None);
+    h.tap("table");
+    h.press(Key::Down);
+    assert_eq!(h.rt.state.selected(), Some(a));
+    h.press(Key::Enter);
+    h.settle(|ui| ui.workspace().session(a).unwrap().status == SessionStatus::Active);
+    let credentials =
+        std::fs::read_to_string(h.home.path().join(".aws/credentials")).unwrap_or_default();
+    assert!(credentials.contains("[pa]"), "{credentials}");
+    assert!(credentials.contains("ASIAFAKE"), "{credentials}");
+    assert_eq!(starts(&h), 1);
+}

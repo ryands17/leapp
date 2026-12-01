@@ -224,3 +224,31 @@ async fn settings_without_the_session_column_are_refused() {
         vec![Column::Session, Column::Region]
     );
 }
+
+/// A hand-edited file without the Session column: load adds it, so a save of the settings works.
+#[tokio::test]
+async fn a_file_without_the_session_column_gets_it_on_load() {
+    let h = Harness::new().await;
+    let path = h.workspace_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text = F0_WORKSPACE.replacen(
+        "\"profiles\": [",
+        "\"settings\": {\"default_region\": \"us-east-1\", \"visible_columns\": [\"region\", \"role\"]},\n  \"profiles\": [",
+        1,
+    );
+    assert!(text.contains("visible_columns"), "{text}");
+    std::fs::write(&path, &text).unwrap();
+
+    let h = h.reopen();
+    let mut settings = h.leapp.workspace().settings;
+    assert_eq!(
+        settings.visible_columns,
+        vec![Column::Session, Column::Region, Column::Role]
+    );
+    // Load does not save the file.
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+    settings.default_region = "eu-west-1".into();
+    h.leapp.update_settings(settings).unwrap();
+    assert_eq!(h.leapp.workspace().settings.default_region, "eu-west-1");
+}

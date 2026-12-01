@@ -137,6 +137,34 @@ impl Leapp {
         Ok(())
     }
 
+    /// Shows or hides one table column. The change and the save happen under one `state` lock,
+    /// so two quick calls for different columns both land. The Session column cannot be hidden.
+    /// The visible columns keep the order of `Column::ALL`.
+    pub fn set_column_visible(&self, column: Column, visible: bool) -> Result<()> {
+        if column == Column::Session && !visible {
+            return Err(Error::InvalidInput {
+                field: Field::VisibleColumns,
+                message: "the Session column cannot be hidden".to_string(),
+            });
+        }
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.ws.clone();
+        let shown = &next.settings.visible_columns;
+        next.settings.visible_columns = Column::ALL
+            .into_iter()
+            .filter(|c| {
+                if *c == column {
+                    visible
+                } else {
+                    shown.contains(c)
+                }
+            })
+            .collect();
+        store::save(&self.workspace_path, &next)?;
+        state.ws = next;
+        Ok(())
+    }
+
     pub fn create_iam_user(&self, req: NewIamUser) -> Result<SessionId> {
         let valid = validate(
             &req.name,

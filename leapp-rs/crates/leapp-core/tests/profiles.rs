@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{FlakyStore, Harness, block_on};
-use leapp_core::{Error, Field, SessionId, SessionStatus, Settings};
+use leapp_core::{Column, Error, Field, SessionId, SessionStatus, Settings};
 
 const MINE: &str = "[default]\naws_access_key_id = MYKEY\naws_secret_access_key = MYSECRET\n";
 
@@ -541,4 +541,42 @@ async fn rename_or_delete_of_an_unknown_profile_fails() {
         matches!(deleted, Err(Error::ProfileNotFound(p)) if p == id),
         "{deleted:?}"
     );
+}
+
+#[tokio::test]
+async fn set_column_visible_changes_one_column_and_keeps_the_order() {
+    let h = Harness::new().await;
+    h.leapp.set_column_visible(Column::Role, false).unwrap();
+    h.leapp.set_column_visible(Column::Region, false).unwrap();
+    assert_eq!(
+        h.leapp.workspace().settings.visible_columns,
+        vec![Column::Session, Column::Provider, Column::NamedProfile]
+    );
+    // Showing puts the column back in the fixed order. Showing twice keeps one entry.
+    h.leapp.set_column_visible(Column::Region, true).unwrap();
+    h.leapp.set_column_visible(Column::Role, true).unwrap();
+    h.leapp.set_column_visible(Column::Role, true).unwrap();
+    assert_eq!(
+        h.leapp.workspace().settings.visible_columns,
+        vec![
+            Column::Session,
+            Column::Role,
+            Column::Provider,
+            Column::NamedProfile,
+            Column::Region
+        ]
+    );
+    // The other settings stay, and the file has the result.
+    let h = h.reopen();
+    assert_eq!(h.leapp.workspace().settings.visible_columns.len(), 5);
+}
+
+#[tokio::test]
+async fn set_column_visible_refuses_to_hide_the_session_column() {
+    let h = Harness::new().await;
+    let (field, _) = invalid(h.leapp.set_column_visible(Column::Session, false));
+    assert_eq!(field, Field::VisibleColumns);
+    assert_eq!(h.leapp.workspace().settings.visible_columns.len(), 5);
+    // Showing Session is fine.
+    h.leapp.set_column_visible(Column::Session, true).unwrap();
 }

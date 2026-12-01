@@ -79,7 +79,7 @@ pub(crate) struct DeleteProfileAsk {
 /// The state of the Settings dialog.
 #[derive(Debug, Default)]
 pub(crate) struct SettingsState {
-    open: bool,
+    pub(crate) open: bool,
     tab: Tab,
     region: RegionChoice,
     new_profile: TextEdit,

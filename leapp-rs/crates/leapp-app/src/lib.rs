@@ -267,6 +267,24 @@ impl Ui {
         &mut self.search
     }
 
+    /// True while any dialog is open. This is the same list of states that `view` uses to
+    /// decide to draw a dialog.
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.choosing_type
+            || self.create.is_open()
+            || self.chained.is_open()
+            || self.integration.open
+            || self.change.is_open()
+            || self.set_region.is_open()
+            || self.segment.is_open()
+            || self.delete_ask().is_some()
+            || self.delete_integration_ask().is_some()
+            || self.settings.open
+            || self.pending_confirm().is_some()
+            || self.pending_mfa().is_some()
+            || self.pending_device_code().is_some()
+    }
+
     pub(crate) fn filter_menu_open(&self) -> bool {
         self.filter_menu_open
     }
@@ -988,12 +1006,12 @@ pub fn on_close(s: &mut Ui, tx: &mut Tx) {
 }
 
 /// The window-level key handler: it hears a key when nothing has focus, or when the focused
-/// control passed it on. Cmd+F focuses the search box.
-pub fn on_key(_: &mut Ui, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+/// control passed it on. Cmd+F focuses the search box, but not while a dialog is open.
+pub fn on_key(s: &mut Ui, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let hit = rune::Chord::new(rune::ChordKey::Char('f'))
         .with(rune::ChordMod::Primary)
         .matches(ev);
-    if hit {
+    if hit && !s.dialog_open() {
         tx.focus("fld-search", true);
     }
     hit

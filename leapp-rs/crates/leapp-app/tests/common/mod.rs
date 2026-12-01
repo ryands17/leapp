@@ -131,6 +131,7 @@ impl AppHarness {
         let ui = Ui::new(leapp.clone(), tokio.handle().clone(), bridge.clone());
         let mut rt = Runtime::new(ui, leapp_app::view, SIZE, Env::new(false, 1.0));
         rt.poll = Some(leapp_app::poll);
+        rt.on_key = Some(leapp_app::on_key);
         rt.use_clipboard(&clipboard);
         let mut h = AppHarness {
             home,

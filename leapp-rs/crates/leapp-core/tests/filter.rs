@@ -249,3 +249,31 @@ async fn nav_follows_the_highlight_rule() {
         Some(Nav::Segment(0))
     );
 }
+
+#[tokio::test]
+async fn nav_compares_the_groups_as_sets() {
+    let mut ws = Workspace::new();
+    let saved = SessionFilter {
+        regions: vec!["eu-west-1".into(), "us-east-1".into()],
+        providers: vec![Provider::IamUser, Provider::SsoRole],
+        ..SessionFilter::default()
+    };
+    ws.segments = vec![Segment {
+        name: "a".into(),
+        filter: saved,
+    }];
+    // The same choices in another order, with a duplicate (untick then retick).
+    let reordered = SessionFilter {
+        regions: vec!["us-east-1".into(), "eu-west-1".into(), "us-east-1".into()],
+        providers: vec![Provider::SsoRole, Provider::IamUser],
+        ..SessionFilter::default()
+    };
+    assert_eq!(reordered.nav(&ws), Some(Nav::Segment(0)));
+    // A different set still does not match.
+    let fewer = SessionFilter {
+        regions: vec!["eu-west-1".into()],
+        providers: vec![Provider::SsoRole, Provider::IamUser],
+        ..SessionFilter::default()
+    };
+    assert_ne!(fewer.nav(&ws), Some(Nav::Segment(0)));
+}

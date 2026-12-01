@@ -29,6 +29,12 @@ pub(crate) struct SetRegionState {
     next_token: u64,
 }
 
+impl SetRegionState {
+    pub(crate) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+}
+
 /// Opens the dialog of the integration `id`, on its `session_region`, else on the default
 /// region of the settings. Ignored while a save runs, or if the integration is gone.
 pub(crate) fn open(s: &mut Ui, id: IntegrationId) {

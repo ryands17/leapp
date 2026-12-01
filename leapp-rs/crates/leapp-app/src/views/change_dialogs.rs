@@ -35,6 +35,12 @@ pub(crate) struct ChangeState {
     next_token: u64,
 }
 
+impl ChangeState {
+    pub(crate) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+}
+
 /// Opens the Change region dialog of session `id` with its region. Ignored while a save runs,
 /// or if the session is gone.
 pub(crate) fn open_region(s: &mut Ui, id: SessionId) {

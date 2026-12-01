@@ -227,3 +227,59 @@ fn a_segment_of_a_deleted_profile_still_applies_and_shows_no_rows() {
     assert!(h.has("filter-empty"));
     assert_eq!(h.rt.state.filter().profile_ids, vec![p1]);
 }
+
+#[test]
+fn a_segment_stays_highlighted_after_untick_and_retick() {
+    let (mut h, _) = three();
+    // A segment with two values in the provider group.
+    h.tap("btn-filter");
+    h.tap("chk-provider-iam_user");
+    h.tap("chk-provider-iam_role_chained");
+    h.tap("btn-save-segment");
+    h.type_text("Two");
+    h.tap("btn-save-segment-ok");
+    h.tap("nav-all-sessions");
+    h.tap("nav-segment-0");
+    assert_eq!(nav(&h), Some(Nav::Segment(0)));
+
+    // Untick and retick the first box: the saved order is now different.
+    if !h.has("chk-provider-iam_user") {
+        h.tap("btn-filter");
+    }
+    h.tap("chk-provider-iam_user");
+    assert_eq!(nav(&h), None);
+    h.tap("chk-provider-iam_user");
+    assert_eq!(
+        h.rt.state.filter().providers,
+        vec![Provider::IamRoleChained, Provider::IamUser]
+    );
+    assert_eq!(nav(&h), Some(Nav::Segment(0)));
+}
+
+#[test]
+fn deleting_a_pinned_selected_session_of_the_applied_segment() {
+    let (mut h, [u1, u2, _]) = three();
+    save(&mut h, "IAM Users");
+    h.tap("nav-all-sessions");
+    h.tap("nav-segment-0");
+    h.leapp.set_pinned(u2, true).unwrap();
+    h.bridge.send(Msg::Refreshed);
+    h.settle_with(|h| h.has(&format!("pin-{u2}")));
+    h.tap(&format!("row-{u2}"));
+    assert_eq!(h.rt.state.selected(), Some(u2));
+    assert!(h.row_keys().contains(&format!("row-{u2}")));
+
+    let leapp = h.leapp.clone();
+    h.block_on(leapp.delete_session(u2)).unwrap();
+    h.bridge.send(Msg::Refreshed);
+    h.settle_with(|h| !h.has(&format!("row-{u2}")));
+
+    let file: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(h.home.path().join(".leapp-rs/workspace.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(file["pinned"].as_array().unwrap().is_empty(), "{file}");
+    assert_eq!(h.rt.state.selected(), None);
+    assert_eq!(nav(&h), Some(Nav::Segment(0)));
+    assert_eq!(h.row_keys(), rows(&[u1]));
+}

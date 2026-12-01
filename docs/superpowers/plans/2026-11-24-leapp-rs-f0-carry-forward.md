@@ -182,8 +182,9 @@ done):
 
 ## F6 (session table: search, filter, pins, segments, columns, keyboard)
 
-F6 is complete on branch `f6-session-table` (not merged yet). Each task review passed. These Minor
-items stay open (deferred by the task reviews; the final review can take them):
+F6 is complete (merged to `master` on 2026-12-02). Each task review passed. These Minor
+items stay open (deferred by the task reviews). The F6 follow-up work closed the hand-edited
+`visible_columns` item and the column toggle race of Task 5:
 
 Task 1 (core filter):
 - `ws.pinned.contains` in `shown` is O(n*m); build a `HashSet` when `pinned_only` is set.
@@ -220,10 +221,9 @@ Task 4 (segments):
   `Ok(_)`.
 
 Task 5 (columns):
-- A hand-edited workspace without the `session` column loads as is, and then each column toggle
-  fails with the refusal toast. Normalize `visible_columns` on load.
+- DONE: a hand-edited workspace without the `session` column now gets it on load.
 - `save_region` in the settings dialog reads the UI copy of the settings; a column toggle in
-  flight can be lost. Read `leapp.workspace().settings`, as `toggle_column` does.
+  flight can be lost. (The column toggle itself is now atomic: `Leapp::set_column_visible`.)
 - `session_row` builds each cell, then clones it; build each `El` in its own match arm.
 - `column_tag` copies the serde names by hand.
 - No test for the toast of a refused settings update.

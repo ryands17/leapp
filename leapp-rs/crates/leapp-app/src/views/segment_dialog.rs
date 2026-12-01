@@ -44,6 +44,13 @@ pub(crate) struct SegmentState {
     menu: Option<usize>,
 }
 
+impl SegmentState {
+    /// True if the name dialog or the replace question is open.
+    pub(crate) fn is_open(&self) -> bool {
+        self.save.is_some() || self.replace.is_some()
+    }
+}
+
 /// Opens the name dialog for the current filter, with the name field focused.
 pub(crate) fn open(s: &mut Ui) {
     let mut name = TextEdit::default();

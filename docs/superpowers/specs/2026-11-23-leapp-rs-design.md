@@ -730,7 +730,7 @@ Acceptance tests:
 
 ### F6. Session table functions
 
-Status: complete on branch `f6-session-table` (not merged yet, design `docs/superpowers/specs/2026-12-01-leapp-rs-f6-session-table-design.md`).
+Status: complete (merged to `master` on 2026-12-02, design `docs/superpowers/specs/2026-12-01-leapp-rs-f6-session-table-design.md`).
 
 Scope: search; filter menu (14.4); pin/unpin and "Pinned" view; segments (save, apply, delete);
 column selector (`visible_columns`); Role column; sorting (active first, then name); empty state;

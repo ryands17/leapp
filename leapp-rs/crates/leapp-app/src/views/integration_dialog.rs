@@ -22,7 +22,7 @@ const SESSION_REGION_HELP: &str = "New sessions from a sync get this region. To 
 /// The fields of the dialog, and whether it is open. It holds no secrets.
 #[derive(Debug, Default)]
 pub(crate) struct IntegrationForm {
-    open: bool,
+    pub(crate) open: bool,
     /// The integration of an edit. `None`: the form adds a new integration.
     editing: Option<IntegrationId>,
     alias: TextEdit,

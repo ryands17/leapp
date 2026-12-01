@@ -189,7 +189,12 @@ Run all commands in `leapp-rs/`.
   `fake-aws` answers in that protocol.
 - An `El::on_key` handler runs only for the focused element and its ancestors. A window-wide
   shortcut such as Cmd+F must be the window-level `on_key` (`spec().on_key`, `leapp_app::on_key`).
-  The test harness sets `rt.on_key` by hand.
+  The test harness sets `rt.on_key` by hand (in `new` and in `reopen`). Cmd+F does nothing while
+  a dialog is open (`Ui::dialog_open`: add each new dialog state to it).
+- A column toggle calls core `Leapp::set_column_visible(column, visible)`, which changes only
+  `visible_columns` under the one `state` lock. `store::load` adds `Column::Session` to a
+  hand-edited list that lacks it (it does not save). `SessionFilter::nav` compares the filter
+  groups as sets, so the segment highlight survives an untick and retick.
 - A table `on_key` must check `tx.focused()`. Otherwise it takes keys from focused controls inside
   it (`⋯`, the status dot).
 - In Rune, Enter does not press a focused plain button. Space does.

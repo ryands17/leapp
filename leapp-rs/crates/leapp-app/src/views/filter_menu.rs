@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use leapp_core::{Column, IntegrationId, Provider, SessionFilter, Settings, Workspace};
+use leapp_core::{Column, IntegrationId, Provider, SessionFilter, Workspace};
 use rune::{El, col, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, Kit, Placement, Popover, popover};
 use uuid::Uuid;
@@ -148,16 +148,12 @@ fn column_tag(c: Column) -> &'static str {
     }
 }
 
-/// Shows or hides `column`, off the render thread. Only `visible_columns` changes: the new
-/// settings are the saved ones of core. An error shows in the toast and the columns stay as the
-/// workspace says.
-fn toggle_column(s: &mut Ui, column: Column) {
+/// Shows or hides `column` (`visible` is the target state), off the render thread. Core changes
+/// only `visible_columns`, under one lock, so two quick taps cannot lose one. An error shows in
+/// the toast and the columns stay as the workspace says.
+fn set_column(s: &mut Ui, column: Column, visible: bool) {
     let leapp = s.leapp.clone();
-    s.run(async move {
-        let mut settings: Settings = leapp.workspace().settings;
-        toggle(&mut settings.visible_columns, column);
-        leapp.update_settings(settings)
-    });
+    s.run(async move { leapp.set_column_visible(column, visible) });
 }
 
 /// A check box for each column but Session.
@@ -166,9 +162,10 @@ fn columns_section(s: &Ui, k: &Kit) -> El {
         .into_iter()
         .filter(|c| *c != Column::Session)
         .map(|c| {
-            Checkbox::new(s.ws.settings.visible_columns.contains(&c))
+            let shown = s.ws.settings.visible_columns.contains(&c);
+            Checkbox::new(shown)
                 .label(column_label(c).to_string())
-                .on_toggle(move |s: &mut Ui| toggle_column(s, c))
+                .on_toggle(move |s: &mut Ui| set_column(s, c, !shown))
                 .build(k)
                 .key(format!("chk-column-{}", column_tag(c)))
         })

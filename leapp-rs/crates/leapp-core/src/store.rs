@@ -2,7 +2,7 @@ use std::io::Write;
 use std::path::Path;
 
 use crate::error::{Error, Result};
-use crate::model::{SessionStatus, WORKSPACE_VERSION, Workspace};
+use crate::model::{Column, SessionStatus, WORKSPACE_VERSION, Workspace};
 
 /// Reads the workspace file.
 ///
@@ -29,6 +29,10 @@ pub fn load(path: &Path) -> Result<Workspace> {
     match serde_json::from_value::<Workspace>(value) {
         Ok(mut ws) => {
             ws.drop_dead_pins();
+            // A hand-edited file may lack the Session column, which always shows.
+            if !ws.settings.visible_columns.contains(&Column::Session) {
+                ws.settings.visible_columns.insert(0, Column::Session);
+            }
             Ok(ws)
         }
         Err(_) => move_aside(path),

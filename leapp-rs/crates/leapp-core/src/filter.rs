@@ -130,12 +130,30 @@ impl SessionFilter {
             .collect()
     }
 
+    /// True if both filters make the same choices: the groups compare as sets (order and
+    /// duplicates do not matter), the search text and pinned-only compare as they are.
+    fn same_choices(&self, other: &SessionFilter) -> bool {
+        fn same_set<T: Eq + std::hash::Hash>(a: &[T], b: &[T]) -> bool {
+            a.iter().collect::<HashSet<_>>() == b.iter().collect::<HashSet<_>>()
+        }
+        self.search == other.search
+            && self.pinned_only == other.pinned_only
+            && same_set(&self.providers, &other.providers)
+            && same_set(&self.profile_ids, &other.profile_ids)
+            && same_set(&self.regions, &other.regions)
+            && same_set(&self.integration_ids, &other.integration_ids)
+    }
+
     /// The sidebar item to highlight (design 4.2): a segment whose filter equals this one (the
-    /// first one; the search text counts); else "All Sessions" when nothing is set; "Pinned"
+    /// groups compare as sets; the first one; the search text counts); else "All Sessions" when nothing is set; "Pinned"
     /// when only pinned-only is set; an integration when only it is set; else nothing. The search
     /// text does not matter for the last three.
     pub fn nav(&self, ws: &Workspace) -> Option<Nav> {
-        if let Some(i) = ws.segments.iter().position(|seg| seg.filter == *self) {
+        if let Some(i) = ws
+            .segments
+            .iter()
+            .position(|seg| seg.filter.same_choices(self))
+        {
             return Some(Nav::Segment(i));
         }
         let groups = self.active_count();
