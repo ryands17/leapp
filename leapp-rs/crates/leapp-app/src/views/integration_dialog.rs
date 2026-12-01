@@ -1,15 +1,22 @@
-//! The add and edit integration dialog (spec 14.6): alias, portal URL and portal region of an
-//! AWS SSO integration. The type chooser, the `⊕` of the sidebar and the empty state open it to
+//! The add and edit integration dialog (spec 14.6, design 4.1): alias, portal URL, portal region
+//! and the region for new sessions of an AWS SSO integration. The type chooser, the `⊕` of the sidebar and the empty state open it to
 //! add; the `Edit` item of the integration menu opens it to edit.
 
 use leapp_core::{Error, Field, IntegrationId, IntegrationUpdate, NewIntegration};
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput};
 
-use super::fields::{FIELD_WIDTH, RegionChoice, field, region_field};
+use super::fields::{FIELD_WIDTH, RegionChoice, field, optional_region_field, region_field};
 use crate::{Msg, Ui};
 
 const DIALOG_WIDTH: f32 = 560.0;
+
+/// The text of the none option of the session region select.
+const NO_SESSION_REGION: &str = "None (use default region)";
+
+/// The help text under the session region select (design 4.1).
+const SESSION_REGION_HELP: &str = "New sessions from a sync get this region. To change existing sessions, use Set region for \
+     all sessions.";
 
 /// The fields of the dialog, and whether it is open. It holds no secrets.
 #[derive(Debug, Default)]
@@ -20,6 +27,8 @@ pub(crate) struct IntegrationForm {
     alias: TextEdit,
     portal_url: TextEdit,
     portal_region: RegionChoice,
+    /// The region of new SSO sessions, or the none option.
+    session_region: RegionChoice,
     errors: FieldErrors,
     /// The token of the save that runs now. Only the result with this token goes to the form.
     saving: Option<u64>,
@@ -33,6 +42,7 @@ struct FieldErrors {
     alias: Option<String>,
     portal_url: Option<String>,
     portal_region: Option<String>,
+    session_region: Option<String>,
     /// An error that is not about one field of this form.
     form: Option<String>,
 }
@@ -46,6 +56,7 @@ impl FieldErrors {
                     Field::Alias => &mut errors.alias,
                     Field::PortalUrl => &mut errors.portal_url,
                     Field::PortalRegion => &mut errors.portal_region,
+                    Field::SessionRegion => &mut errors.session_region,
                     // No field of this form shows these. A new field is a compile error here.
                     Field::Name
                     | Field::AccessKeyId
@@ -56,8 +67,7 @@ impl FieldErrors {
                     | Field::ParentSession
                     | Field::RoleArn
                     | Field::RoleSessionName
-                    | Field::ExternalId
-                    | Field::SessionRegion => &mut errors.form,
+                    | Field::ExternalId => &mut errors.form,
                 };
                 (slot, message.clone())
             }
@@ -87,8 +97,8 @@ impl IntegrationForm {
     }
 }
 
-/// Opens the empty form, on the default region of the settings. The alias field gets the keys.
-/// Ignored while a save runs.
+/// Opens the empty form, on the default region of the settings and no session region. The alias
+/// field gets the keys. Ignored while a save runs.
 pub(crate) fn open(s: &mut Ui) {
     let f = &mut s.integration;
     if f.saving.is_some() {
@@ -96,6 +106,7 @@ pub(crate) fn open(s: &mut Ui) {
     }
     f.reset();
     f.portal_region = RegionChoice::new(s.ws.settings.default_region.as_str());
+    f.session_region = RegionChoice::optional(None);
     f.alias.focused = true;
     f.open = true;
 }
@@ -115,6 +126,7 @@ pub(crate) fn open_edit(s: &mut Ui, id: IntegrationId) {
     f.alias = TextEdit::new(integration.alias.as_str());
     f.portal_url = TextEdit::new(integration.portal_url.as_str());
     f.portal_region = RegionChoice::new(integration.portal_region.as_str());
+    f.session_region = RegionChoice::optional(integration.session_region.as_deref());
     f.alias.focused = true;
     f.open = true;
 }
@@ -140,25 +152,20 @@ fn submit(s: &mut Ui, _tx: &mut Tx) {
         f.portal_url.text.clone(),
         f.portal_region.region.clone(),
     );
+    // The value that the form shows. The none option clears it.
+    let session_region = f.session_region.chosen_optional();
     let leapp = s.leapp.clone();
     let task = match f.editing {
         None => s.rt.spawn_blocking(move || {
-            // Task 11 adds the field to the form. Until then a create sets no session region.
             let req = NewIntegration {
                 alias,
                 portal_url,
                 portal_region,
-                session_region: None,
+                session_region,
             };
             leapp.create_integration(req).map(drop)
         }),
         Some(id) => s.rt.spawn_blocking(move || {
-            // The form has no session region field yet (Task 11): keep the current value, so
-            // that an edit never clears it.
-            let session_region = leapp
-                .workspace()
-                .integration(id)
-                .and_then(|i| i.session_region.clone());
             let req = IntegrationUpdate {
                 alias,
                 portal_url,
@@ -239,6 +246,15 @@ pub(crate) fn build(s: &Ui, k: &Kit, layer: &mut Vec<El>) {
         k,
         layer,
     );
+    let session_region = optional_region_field(
+        "sel-session-region",
+        NO_SESSION_REGION,
+        &f.session_region,
+        |s: &mut Ui| &mut s.integration.session_region,
+        |s: &mut Ui| s.integration.errors.session_region = None,
+        k,
+        layer,
+    );
     let body = col()
         .key("dlg-integration")
         .w_full()
@@ -269,6 +285,20 @@ pub(crate) fn build(s: &Ui, k: &Kit, layer: &mut Vec<El>) {
             "err-portal-region",
             e.portal_region.as_deref(),
             region,
+        ))
+        .child(field(
+            k,
+            "Region for new sessions (optional)",
+            "err-session-region",
+            e.session_region.as_deref(),
+            col().gap(4.0).child(session_region).child(
+                text(SESSION_REGION_HELP)
+                    .key("txt-session-region-help")
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .w(FIELD_WIDTH)
+                    .wrap(),
+            ),
         ))
         .children(e.form.as_deref().map(|m| {
             text(m.to_string())

@@ -1,5 +1,5 @@
 //! The `⋯` menu of an integration in the sidebar (spec 14.2): `Log in and sync` (or `Sync`),
-//! `Log out`, `Edit` and `Delete`, and the work behind each item.
+//! `Log out`, `Set region for all sessions…`, `Edit` and `Delete`, and the work behind each item.
 
 use leapp_core::{Integration, IntegrationId};
 use rune::{El, Tx};
@@ -121,7 +121,8 @@ pub(crate) fn build(s: &Ui, integration: &Integration, k: &Kit, layer: &mut Vec<
 }
 
 /// The items, in this order (spec 14.2): `Log in and sync` while offline or `Sync` while online
-/// (the rule of a sync: more than `SSO_TOKEN_MARGIN` left), `Log out`, `Edit`, `Delete`.
+/// (the rule of a sync: more than `SSO_TOKEN_MARGIN` left), `Log out`, `Set region for all
+/// sessions…`, `Edit`, `Delete`.
 fn items(online: bool, id: IntegrationId) -> Vec<MenuItem> {
     let sync = if online { "Sync" } else { "Log in and sync" };
     vec![
@@ -132,6 +133,10 @@ fn items(online: bool, id: IntegrationId) -> Vec<MenuItem> {
         MenuItem::new("Log out").on_select(move |s: &mut Ui| {
             s.close_integration_menu();
             s.logout_integration(id);
+        }),
+        MenuItem::new("Set region for all sessions…").on_select(move |s: &mut Ui| {
+            s.close_integration_menu();
+            super::set_region_dialog::open(s, id);
         }),
         MenuItem::new("Edit").on_select(move |s: &mut Ui| {
             s.close_integration_menu();

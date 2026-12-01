@@ -83,7 +83,10 @@ pub enum Error {
     SsoLoginCancelled,
     #[error("AWS SSO login timed out. Log in again.")]
     SsoLoginTimeout,
-    #[error("the integration changed during the login. Try again.")]
+    /// Another change of the integration ran during a login, a sync, a delete of the integration
+    /// or a "set region for all": a portal edit, a logout, or a sync that added or removed its
+    /// sessions. The text holds no secrets.
+    #[error("the integration changed while this action ran. Try again.")]
     IntegrationChanged,
     #[error("Leapp RS is closing, so the session did not start")]
     Closing,

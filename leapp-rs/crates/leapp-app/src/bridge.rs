@@ -64,6 +64,11 @@ pub enum Msg {
         token: u64,
         result: Result<(), Error>,
     },
+    /// The "Set region for all sessions…" save that its dialog sent with `token` ended.
+    SetRegionDone {
+        token: u64,
+        result: Result<(), Error>,
+    },
     /// The sync of the integration `alias` got the roles of `done` of its `total` accounts.
     SyncProgress {
         alias: String,

@@ -125,6 +125,8 @@ pub struct Ui {
     change: views::change_dialogs::ChangeState,
     /// The Settings dialog.
     settings: views::settings_dialog::SettingsState,
+    /// The "Set region for all sessions…" dialog.
+    set_region: views::set_region_dialog::SetRegionState,
     /// The integrations that a sync of the UI syncs now, or will sync in this run of the
     /// toolbar. A tap on a sync of one of them starts no second sync.
     syncing: HashSet<IntegrationId>,
@@ -160,6 +162,7 @@ impl Ui {
             delete: None,
             change: Default::default(),
             settings: Default::default(),
+            set_region: Default::default(),
             syncing: HashSet::new(),
             status: Default::default(),
             refresh_loop: None,
@@ -429,6 +432,7 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     views::chained_dialog::build(s, &k, &mut layer);
     views::integration_dialog::build(s, &k, &mut layer);
     views::change_dialogs::build(s, &k, &mut layer);
+    views::set_region_dialog::build(s, &k, &mut layer);
     views::delete_dialog::build(s, &k, &mut layer);
     views::delete_dialog::build_integration(s, &k, &mut layer);
     views::settings_dialog::build(s, &k, &mut layer);
@@ -484,6 +488,11 @@ pub fn poll(s: &mut Ui, t: f64, tx: &mut Tx) -> bool {
             Msg::IntegrationDone { token, result } => {
                 views::integration_dialog::done(s, token, result);
                 // The new integration shows in the sidebar.
+                s.refresh();
+            }
+            Msg::SetRegionDone { token, result } => {
+                views::set_region_dialog::done(s, token, result);
+                // The rows show the new region; a failed restart keeps the change.
                 s.refresh();
             }
             Msg::SyncProgress { alias, done, total } => s.status.progress(&alias, done, total),

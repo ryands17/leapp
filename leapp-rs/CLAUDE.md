@@ -44,6 +44,9 @@ Run all commands in `leapp-rs/`.
 - The region field is a rune-kit `Combobox` keyed `sel-region`: its trigger is
   `sel-region-value-trigger`, its options are `sel-region-option-<region>`, and typed text goes to
   its search field once it is open. Tests find a region by typing it, not by its list position.
+- `sel-session-region` (integration dialog) is a region `Combobox` with the extra first option
+  `none` (`sel-session-region-option-none`, `fields::optional_region_field`). The list opens on
+  the current option, so tests find `none` by typing `none` too.
 - Every question (overwrite and MFA) ignores answers for `CONFIRM_ARM_SECONDS` (0.5 s of harness
   time) after it comes to the front, and its buttons are disabled until then. UI tests call
   `h.wait_for_arming()` before they tap `btn-overwrite-*` or `btn-mfa-*`.

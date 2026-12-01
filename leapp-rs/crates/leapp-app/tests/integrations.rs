@@ -121,7 +121,13 @@ fn the_menu_label_follows_the_login() {
     assert_eq!(h.text_of(&dot(id)).as_deref(), Some("offline"));
     assert_eq!(
         menu_items(&mut h, id),
-        ["Log in and sync", "Log out", "Edit", "Delete"]
+        [
+            "Log in and sync",
+            "Log out",
+            "Set region for all sessions…",
+            "Edit",
+            "Delete"
+        ]
     );
 
     h.fake.set_sso_accounts(two_accounts());
@@ -130,7 +136,13 @@ fn the_menu_label_follows_the_login() {
 
     assert_eq!(
         menu_items(&mut h, id),
-        ["Sync", "Log out", "Edit", "Delete"]
+        [
+            "Sync",
+            "Log out",
+            "Set region for all sessions…",
+            "Edit",
+            "Delete"
+        ]
     );
 }
 
@@ -184,7 +196,7 @@ fn an_edit_error_shows_under_the_field() {
     );
 }
 
-/// The form has no session region field yet (Task 11): an edit keeps the saved value.
+/// The edit form opens on the saved session region: an edit of the alias keeps it.
 #[test]
 fn an_edit_keeps_the_session_region() {
     let mut h = AppHarness::new();
@@ -200,6 +212,12 @@ fn an_edit_keeps_the_session_region() {
             },
         )
         .unwrap();
+    h.bridge.send(Msg::Refreshed);
+    h.settle(|ui| {
+        ui.workspace()
+            .integration(id)
+            .is_some_and(|i| i.session_region.is_some())
+    });
 
     h.tap_integration_menu_item(id, "Edit");
     clear(&mut h, "fld-alias");
