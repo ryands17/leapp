@@ -6,7 +6,7 @@ mod sync;
 mod throttle;
 
 pub(crate) use oidc::LoginSlot;
-pub(crate) use portal::{RoleKeys, role_credentials};
+pub(crate) use portal::{RoleCall, RoleKeys, role_credentials};
 
 use std::time::Duration;
 

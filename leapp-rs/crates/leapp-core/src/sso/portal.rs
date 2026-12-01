@@ -4,6 +4,7 @@
 use aws_sdk_sso::config::retry::RetryConfig;
 use aws_sdk_sso::config::timeout::TimeoutConfig;
 use aws_sdk_sso::config::{BehaviorVersion, Region};
+use aws_sdk_sso::operation::get_role_credentials::GetRoleCredentialsError;
 use aws_sdk_sso::operation::list_account_roles::ListAccountRolesError;
 use jiff::Timestamp;
 
@@ -127,21 +128,43 @@ pub(crate) async fn list_roles(
     }
 }
 
-/// The temporary credentials of `role_name` in `account_id` (`GetRoleCredentials`).
+/// The result of a `GetRoleCredentials` call that AWS answered.
+pub(crate) enum RoleCall {
+    Keys(RoleKeys),
+    /// AWS refused the access token (`UnauthorizedException`, HTTP 401). The error holds the
+    /// message of AWS. A new login can fix this (F45-D9).
+    Unauthorized(Error),
+}
+
+/// The temporary credentials of `role_name` in `account_id` (`GetRoleCredentials`). An
+/// `UnauthorizedException` gives `RoleCall::Unauthorized`; each other error is `Err`.
 pub(crate) async fn role_credentials(
     client: &aws_sdk_sso::Client,
     token: &str,
     account_id: &str,
     role_name: &str,
-) -> Result<RoleKeys> {
-    let output = client
+) -> Result<RoleCall> {
+    let sent = client
         .get_role_credentials()
         .access_token(token)
         .account_id(account_id)
         .role_name(role_name)
         .send()
-        .await
-        .map_err(|e| Error::Aws(aws_message(&e)))?;
+        .await;
+    let output = match sent {
+        Ok(output) => output,
+        Err(e) => {
+            let error = Error::Aws(aws_message(&e));
+            let unauthorized = e
+                .as_service_error()
+                .is_some_and(GetRoleCredentialsError::is_unauthorized_exception);
+            return if unauthorized {
+                Ok(RoleCall::Unauthorized(error))
+            } else {
+                Err(error)
+            };
+        }
+    };
     let no_credentials = || Error::Aws("AWS returned no credentials".into());
     let keys = output.role_credentials().ok_or_else(no_credentials)?;
     let part = |v: Option<&str>| {
@@ -150,13 +173,13 @@ pub(crate) async fn role_credentials(
             .map(str::to_string)
             .ok_or_else(no_credentials)
     };
-    Ok(RoleKeys {
+    Ok(RoleCall::Keys(RoleKeys {
         access_key_id: part(keys.access_key_id())?,
         secret_access_key: part(keys.secret_access_key())?,
         session_token: part(keys.session_token())?,
         expiration: Timestamp::from_millisecond(keys.expiration())
             .map_err(|_| Error::Aws("AWS returned an invalid expiration time".into()))?,
-    })
+    }))
 }
 
 /// The token of the next page, if there is one.

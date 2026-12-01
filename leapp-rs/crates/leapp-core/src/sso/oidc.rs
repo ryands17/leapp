@@ -345,6 +345,35 @@ impl Leapp {
         Ok(())
     }
 
+    /// Forgets the access token `token` of the integration after AWS refused it (F45-D9): it
+    /// deletes the token from the secret store and clears `access_token_expiration`, so that the
+    /// next `sso_token` logs in and the integration shows as offline until then.
+    ///
+    /// It does this only if the secret store still holds `token`. If another request logged in
+    /// after `token` was read, the new token stays. The check and the delete are one step under
+    /// `token_lock`, which `save_sso_token` also holds. The `state` lock is not held during the
+    /// keychain calls.
+    pub(crate) fn forget_sso_token(&self, id: IntegrationId, token: &str) -> Result<()> {
+        let _token = self.token_lock.lock().unwrap();
+        let key = token_key(id);
+        // No lock but `token_lock` is held here.
+        if self.config.secrets.get(&key)?.as_deref() != Some(token) {
+            return Ok(());
+        }
+        self.config.secrets.delete(&key)?;
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.ws.clone();
+        let Some(integration) = next.integrations.iter_mut().find(|i| i.id == id) else {
+            return Ok(());
+        };
+        if integration.access_token_expiration.take().is_none() {
+            return Ok(());
+        }
+        store::save(&self.workspace_path, &next)?;
+        state.ws = next;
+        Ok(())
+    }
+
     /// An SSO-OIDC client in the portal region, with one try and a timeout (F45-D20).
     fn oidc_client(&self, region: &str) -> aws_sdk_ssooidc::Client {
         let mut config = aws_sdk_ssooidc::Config::builder()
