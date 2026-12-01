@@ -11,7 +11,7 @@ use crate::Ui;
 pub(crate) const MENU_BUTTON_WIDTH: f32 = 32.0;
 
 /// Three dots in a row.
-static ELLIPSIS: Icon = Icon {
+pub(crate) static ELLIPSIS: Icon = Icon {
     name: "leapp-ellipsis",
     view: 16.0,
     body: r#"<circle cx="3.5" cy="8" r="1.25" fill="currentColor"/><circle cx="8" cy="8" r="1.25" fill="currentColor"/><circle cx="12.5" cy="8" r="1.25" fill="currentColor"/>"#,

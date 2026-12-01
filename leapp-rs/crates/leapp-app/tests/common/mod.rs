@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 use fake_aws::FakeAws;
 use jiff::Timestamp;
 use leapp_app::{Bridge, Ui, UiPrompter};
-use leapp_core::SessionId;
-use leapp_core::{Clock, Config, Error, Leapp, MemoryStore, NewIamUser, SecretStore};
+use leapp_core::{
+    Clock, Config, Error, IntegrationId, Leapp, MemoryStore, NewIamUser, RecordingOpener,
+    SecretStore, SessionId, Sleeper,
+};
 use rune::clipboard::MemoryClipboard;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use tempfile::TempDir;
@@ -31,6 +33,8 @@ pub struct AppHarness {
     pub leapp: Arc<Leapp>,
     /// The clock of the `Leapp`. It moves only when a test advances it.
     pub clock: Arc<ManualClock>,
+    /// The opener of the `Leapp`: it records each URL and opens no browser.
+    pub opener: Arc<RecordingOpener>,
     /// A clone of the Ui's bridge, so tests can send messages.
     pub bridge: Bridge,
     pub rt: Runtime<Ui>,
@@ -60,7 +64,12 @@ impl AppHarness {
         let clock = Arc::new(ManualClock::default());
         let mut config = Config::new(home.path().to_path_buf(), store.clone(), prompter);
         config.endpoints.sts = Some(fake.url());
+        config.endpoints.sso = Some(fake.url());
+        config.endpoints.sso_oidc = Some(fake.url());
         config.clock = clock.clone();
+        let opener = Arc::new(RecordingOpener::default());
+        config.opener = opener.clone();
+        config.sleeper = Arc::new(ShortSleeper);
         let leapp = Arc::new(Leapp::open(config).unwrap());
         let out = before(&leapp);
 
@@ -76,6 +85,7 @@ impl AppHarness {
             store,
             leapp,
             clock,
+            opener,
             bridge,
             rt,
             clipboard,
@@ -197,6 +207,25 @@ impl AppHarness {
     pub fn open_chained_form(&mut self) {
         self.tap("btn-create");
         self.tap("btn-type-iam-role-chained");
+    }
+
+    /// Opens the add-integration form: "Add session", then the AWS Single Sign-On type.
+    pub fn open_integration_form(&mut self) {
+        self.tap("btn-create");
+        self.tap("btn-type-aws-sso");
+    }
+
+    /// Opens the `⋯` menu of the integration `id` in the sidebar, then taps its item whose text
+    /// is `label`.
+    pub fn tap_integration_menu_item(&mut self, id: IntegrationId, label: &str) {
+        self.tap(&format!("integration-menu-{id}"));
+        let prefix = format!("imenu-{id}-item");
+        let key = self
+            .keys_with_prefix(&prefix)
+            .into_iter()
+            .find(|k| self.text_of(k).as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("no menu item {label:?} under {prefix:?}"));
+        self.tap(&key);
     }
 
     /// A secondary press (right-click) on the element `key`.
@@ -387,6 +416,17 @@ impl ManualClock {
 impl Clock for ManualClock {
     fn now(&self) -> Timestamp {
         *self.0.lock().unwrap()
+    }
+}
+
+/// A `Sleeper` that waits for real, but at most 10 ms, so that the device-code login of a test
+/// polls fast.
+pub struct ShortSleeper;
+
+#[async_trait::async_trait]
+impl Sleeper for ShortSleeper {
+    async fn sleep(&self, d: Duration) {
+        tokio::time::sleep(d.min(Duration::from_millis(10))).await;
     }
 }
 

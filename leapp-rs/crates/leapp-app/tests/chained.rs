@@ -95,8 +95,11 @@ fn add_session_asks_for_the_type() {
         h.text_of("btn-type-iam-role-chained").as_deref(),
         Some("AWS IAM Role Chained")
     );
-    // F23-R12: Single Sign-On comes with F4.
-    assert!(!h.tree_contains("Single Sign-On"));
+    // F4 ends F23-R12: the third type opens the add-integration dialog.
+    assert_eq!(
+        h.text_of("btn-type-aws-sso").as_deref(),
+        Some("AWS Single Sign-On")
+    );
 
     h.tap("btn-type-iam-user");
     assert!(h.has("dlg-iam-user"));

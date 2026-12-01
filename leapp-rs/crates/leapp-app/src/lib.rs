@@ -9,7 +9,10 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use leapp_core::{Leapp, NewIamUser, SessionId, SessionKind, SessionStatus, Workspace};
+use leapp_core::{
+    DeviceCode, Error, IntegrationId, Leapp, NewIamUser, SessionId, SessionKind, SessionStatus,
+    SyncReport, Workspace,
+};
 use rune::{AppSpec, Cx, El, PointerPress, TextEdit, Tx, Waker};
 use rune_kit::{Kit, root};
 use tokio::sync::oneshot;
@@ -20,7 +23,7 @@ pub use views::chained_dialog::ChainedForm;
 pub use views::create_dialog::{CreateForm, FormMode};
 
 /// A question from core that waits for the user's answer. Dropping it without an answer means
-/// no (overwrite) or cancel (MFA).
+/// no (overwrite) or cancel (MFA and device code).
 enum Question {
     /// Can core overwrite the user's named profile?
     Overwrite {
@@ -31,6 +34,14 @@ enum Question {
     Mfa {
         session: String,
         reply: oneshot::Sender<Option<String>>,
+    },
+    /// The device code of an AWS SSO login, with the number `token` of the question. A send on
+    /// `reply` cancels the login. Core removes the question when the login ends
+    /// ([`Msg::DeviceCodeClosed`]).
+    DeviceCode {
+        token: u64,
+        code: DeviceCode,
+        reply: oneshot::Sender<()>,
     },
 }
 
@@ -86,6 +97,10 @@ pub struct Ui {
     choosing_type: bool,
     /// The IAM Role Chained form.
     chained: ChainedForm,
+    /// The add-integration form.
+    integration: views::integration_dialog::IntegrationForm,
+    /// The integration whose `⋯` menu in the sidebar is open, if any.
+    integration_menu: Option<IntegrationId>,
     /// Questions from core, oldest first. A dialog shows the first one.
     questions: VecDeque<Question>,
     /// The clock of `poll` when the first question came to the front. `None` until the next
@@ -124,6 +139,8 @@ impl Ui {
             create: CreateForm::default(),
             choosing_type: false,
             chained: ChainedForm::default(),
+            integration: Default::default(),
+            integration_menu: None,
             questions: VecDeque::new(),
             question_since: None,
             question_armed: false,
@@ -190,6 +207,14 @@ impl Ui {
         }
     }
 
+    /// The device code that the dialog shows now, if any.
+    pub fn pending_device_code(&self) -> Option<&DeviceCode> {
+        match self.questions.front() {
+            Some(Question::DeviceCode { code, .. }) => Some(code),
+            _ => None,
+        }
+    }
+
     /// How many questions wait for an answer, the open one included.
     pub fn pending_question_count(&self) -> usize {
         self.questions.len()
@@ -248,6 +273,94 @@ impl Ui {
         if let Some(Question::Mfa { reply, .. }) = self.pop_question() {
             let _ = reply.send(None);
         }
+    }
+
+    /// Cancels the login of the device-code question in front. Ignored until it is armed.
+    pub(crate) fn cancel_device_code(&mut self) {
+        if !self.question_armed || self.pending_device_code().is_none() {
+            return;
+        }
+        if let Some(Question::DeviceCode { reply, .. }) = self.pop_question() {
+            // The login can end before the cancel: then nobody waits for it.
+            let _ = reply.send(());
+        }
+    }
+
+    /// Opens the URL of the device-code question in front again, off the render thread. An
+    /// error shows in the toast. Ignored until it is armed.
+    pub(crate) fn open_device_code_url(&mut self) {
+        if !self.question_armed {
+            return;
+        }
+        let Some(url) = self
+            .pending_device_code()
+            .map(|c| c.verification_uri_complete.clone())
+        else {
+            return;
+        };
+        let leapp = self.leapp.clone();
+        let bridge = self.bridge.clone();
+        self.rt.spawn_blocking(move || {
+            if let Err(e) = leapp.open_url(&url) {
+                bridge.send(Msg::Failed(e.to_string()));
+            }
+        });
+    }
+
+    /// Removes the device-code question `token` from the line, wherever it is: its login ended.
+    fn close_device_code(&mut self, token: u64) {
+        let is_it =
+            |q: &Question| matches!(q, Question::DeviceCode { token: t, .. } if *t == token);
+        if self.questions.front().is_some_and(is_it) {
+            // The next question starts its own arming delay.
+            self.pop_question();
+        } else {
+            self.questions.retain(|q| !is_it(q));
+        }
+    }
+
+    pub(crate) fn integration_menu(&self) -> Option<IntegrationId> {
+        self.integration_menu
+    }
+
+    pub(crate) fn open_integration_menu(&mut self, id: IntegrationId) {
+        self.integration_menu = Some(id);
+    }
+
+    pub(crate) fn close_integration_menu(&mut self) {
+        self.integration_menu = None;
+    }
+
+    /// Syncs the integration `id` off the render thread; core logs in first if it has no valid
+    /// token. [`Msg::SyncDone`] gives the result, also if the task panics.
+    pub(crate) fn sync_integration(&mut self, id: IntegrationId) {
+        let Some(alias) = self.ws.integration(id).map(|i| i.alias.clone()) else {
+            return;
+        };
+        let leapp = self.leapp.clone();
+        let task = self
+            .rt
+            .spawn(async move { leapp.sync_integration(id, &|_| {}).await });
+        let bridge = self.bridge.clone();
+        self.rt.spawn(async move {
+            let result = task.await.unwrap_or_else(|_| {
+                Err(Error::Io(std::io::Error::other(
+                    "the sync stopped unexpectedly; try again",
+                )))
+            });
+            bridge.send(Msg::SyncDone { alias, result });
+        });
+    }
+
+    /// The end of the sync of the integration `alias`: an error shows in the toast.
+    fn sync_done(&mut self, alias: &str, result: leapp_core::Result<SyncReport>) {
+        match result {
+            Ok(_) => {}
+            // A cancel by the user needs no more words.
+            Err(e @ Error::SsoLoginCancelled) => self.show_error(e.to_string()),
+            Err(e) => self.show_error(format!("Sync of {alias} failed: {e}")),
+        }
+        self.refresh();
     }
 
     pub(crate) fn mfa_code(&self) -> &TextEdit {
@@ -380,11 +493,13 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     views::type_chooser::build(s, &k, &mut layer);
     views::create_dialog::build(s, &k, &mut layer);
     views::chained_dialog::build(s, &k, &mut layer);
+    views::integration_dialog::build(s, &k, &mut layer);
     views::change_dialogs::build(s, &k, &mut layer);
     views::delete_dialog::build(s, &k, &mut layer);
     views::settings_dialog::build(s, &k, &mut layer);
     views::overwrite_dialog::build(s, &k, &mut layer);
     views::mfa_dialog::build(s, &k, &mut layer);
+    views::device_code_dialog::build(s, &k, &mut layer);
     root(main, layer)
 }
 
@@ -417,6 +532,17 @@ pub fn poll(s: &mut Ui, t: f64, tx: &mut Tx) -> bool {
             Msg::AskMfa { session, reply } => {
                 s.questions.push_back(Question::Mfa { session, reply });
             }
+            Msg::DeviceCode { token, code, reply } => {
+                s.questions
+                    .push_back(Question::DeviceCode { token, code, reply });
+            }
+            Msg::DeviceCodeClosed { token } => s.close_device_code(token),
+            Msg::IntegrationDone { token, result } => {
+                views::integration_dialog::done(s, token, result);
+                // The new integration shows in the sidebar.
+                s.refresh();
+            }
+            Msg::SyncDone { alias, result } => s.sync_done(&alias, result),
             Msg::StartDone { id, error } => {
                 s.starting.remove(&id);
                 if let Some(message) = error {
@@ -565,7 +691,34 @@ const SCENES: &[Scene] = &[
     ("settings-profiles", settings_profiles),
     ("chained-dialog", chained_dialog),
     ("choose-type", views::type_chooser::open),
+    ("integration-dialog", views::integration_dialog::open),
+    ("device-code-dialog", device_code_dialog),
 ];
+
+/// The integration `my-org` in the sidebar, and the device-code dialog of its login. No login
+/// runs: the question has no task behind it.
+fn device_code_dialog(s: &mut Ui) {
+    let created = s.leapp.create_integration(leapp_core::NewIntegration {
+        alias: "my-org".into(),
+        portal_url: "https://my-org.awsapps.com/start".into(),
+        portal_region: "eu-west-1".into(),
+    });
+    if let Err(e) = created {
+        s.show_error(e.to_string());
+    }
+    s.refresh();
+    let (reply, _answer) = oneshot::channel();
+    s.questions.push_back(Question::DeviceCode {
+        token: 0,
+        code: DeviceCode {
+            integration_alias: "my-org".into(),
+            user_code: "ABCD-EFGH".into(),
+            verification_uri_complete:
+                "https://device.sso.eu-west-1.amazonaws.com/?user_code=ABCD-EFGH".into(),
+        },
+        reply,
+    });
+}
 
 /// The Settings dialog on the Profiles tab, with two named profiles besides `default`.
 fn settings_profiles(s: &mut Ui) {
@@ -609,7 +762,7 @@ pub fn on_close(s: &mut Ui, tx: &mut Tx) {
         refresh_loop.abort();
     }
     // Drop the open questions, and the ones still in the bridge: their tasks get no (overwrite)
-    // or cancel (MFA) and end, so no start waits for a dialog that is gone. A `Refreshed` or
+    // or cancel (MFA and device code) and end, so no start waits for a dialog that is gone. A `Refreshed` or
     // `Failed` message in the bridge is lost too: the app quits now.
     drop(s.bridge.drain());
     s.questions.clear();

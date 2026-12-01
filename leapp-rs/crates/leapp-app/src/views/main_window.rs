@@ -6,10 +6,10 @@ use rune::{Color, El, Icon, ScrollSpec, col, el, hairline, oklch, row, text};
 use rune_kit::{Button, IconButton, IconButtonVariant, Kit, Spinner};
 
 use super::row_menu::MENU_BUTTON_WIDTH;
+use super::sidebar::SIDEBAR_WIDTH;
 
 use crate::Ui;
 
-const SIDEBAR_WIDTH: f32 = 220.0;
 const TOOLBAR_HEIGHT: f32 = 52.0;
 const ROW_HEIGHT: f32 = 56.0;
 const ROLE_WIDTH: f32 = 150.0;
@@ -70,31 +70,8 @@ pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         .w_full()
         .h_full()
         .fill(k.c.page)
-        .child(sidebar(k))
+        .child(super::sidebar::view(s, k, layer, TOOLBAR_HEIGHT))
         .child(main)
-}
-
-fn sidebar(k: &Kit) -> El {
-    let all_sessions = row()
-        .key("nav-all-sessions")
-        .role("button")
-        .label("All Sessions")
-        .h(32.0)
-        .px(10.0)
-        .center_y()
-        .radius(k.radius.md)
-        .fill(k.c.layer_02)
-        .child(text("All Sessions").font(k.ty.ui).color(k.c.text_base));
-    col()
-        .key("sidebar")
-        .w(SIDEBAR_WIDTH)
-        .h_full()
-        .pt(TOOLBAR_HEIGHT)
-        .px(10.0)
-        .gap(4.0)
-        .fill(k.c.layer_01)
-        .border_sides([0.0, 1.0, 0.0, 0.0], k.c.border_muted)
-        .child(all_sessions)
 }
 
 fn toolbar(k: &Kit) -> El {
@@ -232,7 +209,13 @@ fn session_row(ws: &Workspace, s: &Session, menu: El, k: &Kit) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
         .child(row().grow(1.0).min_w(SESSION_MIN_WIDTH).child(name))
-        .child(el().w(ROLE_WIDTH))
+        .child(row().w(ROLE_WIDTH).children(role_name(&s.kind).map(|role| {
+            text(role.to_string())
+                .key(format!("cell-role-{id}"))
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .truncate()
+        })))
         .child(row().w(PROVIDER_WIDTH).child(provider))
         .child(
             row().w(PROFILE_WIDTH).child(
@@ -251,6 +234,16 @@ fn session_row(ws: &Workspace, s: &Session, menu: El, k: &Kit) -> El {
                 .justify_end()
                 .child(status(id, s.status, k)),
         )
+}
+
+/// The role name of the Role column (F45-D17): the role of an SSO Role session, the last part of
+/// the role ARN of a chained session, nothing for an IAM User.
+fn role_name(kind: &SessionKind) -> Option<&str> {
+    match kind {
+        SessionKind::IamUser { .. } => None,
+        SessionKind::IamRoleChained { role_arn, .. } => role_arn.rsplit_once('/').map(|(_, n)| n),
+        SessionKind::SsoRole { role_name, .. } => Some(role_name),
+    }
 }
 
 fn provider_label(kind: &SessionKind) -> &'static str {

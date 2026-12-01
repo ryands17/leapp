@@ -52,7 +52,9 @@ pub(crate) fn field(k: &Kit, label: &str, err_key: &str, err: Option<&str>, inpu
     let label = text(label.to_string())
         .font(k.ty.ui)
         .color(k.c.text_base)
-        .w(LABEL_WIDTH);
+        .w(LABEL_WIDTH)
+        // A long label, such as the portal region label, takes two lines.
+        .wrap();
     let mut right = col().gap(4.0).child(input);
     if let Some(message) = err {
         right = right.child(
