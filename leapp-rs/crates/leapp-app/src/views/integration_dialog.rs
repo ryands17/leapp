@@ -1,7 +1,8 @@
-//! The add-integration dialog (spec 14.6): alias, portal URL and portal region of an AWS SSO
-//! integration. The type chooser opens it with "AWS Single Sign-On".
+//! The add and edit integration dialog (spec 14.6): alias, portal URL and portal region of an
+//! AWS SSO integration. The type chooser, the `⊕` of the sidebar and the empty state open it to
+//! add; the `Edit` item of the integration menu opens it to edit.
 
-use leapp_core::{Error, Field, NewIntegration};
+use leapp_core::{Error, Field, IntegrationId, IntegrationUpdate, NewIntegration};
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput};
 
@@ -14,13 +15,15 @@ const DIALOG_WIDTH: f32 = 560.0;
 #[derive(Debug, Default)]
 pub(crate) struct IntegrationForm {
     open: bool,
+    /// The integration of an edit. `None`: the form adds a new integration.
+    editing: Option<IntegrationId>,
     alias: TextEdit,
     portal_url: TextEdit,
     portal_region: RegionChoice,
     errors: FieldErrors,
-    /// The token of the create that runs now. Only the result with this token goes to the form.
+    /// The token of the save that runs now. Only the result with this token goes to the form.
     saving: Option<u64>,
-    /// The token of the next create.
+    /// The token of the next save.
     next_token: u64,
 }
 
@@ -43,7 +46,18 @@ impl FieldErrors {
                     Field::Alias => &mut errors.alias,
                     Field::PortalUrl => &mut errors.portal_url,
                     Field::PortalRegion => &mut errors.portal_region,
-                    _ => &mut errors.form,
+                    // No field of this form shows these. A new field is a compile error here.
+                    Field::Name
+                    | Field::AccessKeyId
+                    | Field::SecretAccessKey
+                    | Field::Profile
+                    | Field::Region
+                    | Field::MfaDevice
+                    | Field::ParentSession
+                    | Field::RoleArn
+                    | Field::RoleSessionName
+                    | Field::ExternalId
+                    | Field::SessionRegion => &mut errors.form,
                 };
                 (slot, message.clone())
             }
@@ -55,7 +69,7 @@ impl FieldErrors {
 }
 
 impl IntegrationForm {
-    /// True when the alias and the portal URL are filled and no create runs.
+    /// True when the alias and the portal URL are filled and no save runs.
     fn can_submit(&self) -> bool {
         self.saving.is_none()
             && !self.alias.text.trim().is_empty()
@@ -63,7 +77,7 @@ impl IntegrationForm {
     }
 
     /// Closes the dialog and sets every field back to its first value. The token count stays,
-    /// so a late result of an old create never matches a new one.
+    /// so a late result of an old save never matches a new one.
     fn reset(&mut self) {
         let next_token = self.next_token;
         *self = IntegrationForm {
@@ -74,7 +88,7 @@ impl IntegrationForm {
 }
 
 /// Opens the empty form, on the default region of the settings. The alias field gets the keys.
-/// Ignored while a create runs.
+/// Ignored while a save runs.
 pub(crate) fn open(s: &mut Ui) {
     let f = &mut s.integration;
     if f.saving.is_some() {
@@ -86,7 +100,26 @@ pub(crate) fn open(s: &mut Ui) {
     f.open = true;
 }
 
-/// Closes the form and wipes it. Ignored while a create runs: its result goes to this form.
+/// Opens the form in edit mode with the values of the integration `id`. Ignored while a save
+/// runs, or if the integration is gone.
+pub(crate) fn open_edit(s: &mut Ui, id: IntegrationId) {
+    if s.integration.saving.is_some() {
+        return;
+    }
+    let Some(integration) = s.ws.integration(id) else {
+        return;
+    };
+    let f = &mut s.integration;
+    f.reset();
+    f.editing = Some(id);
+    f.alias = TextEdit::new(integration.alias.as_str());
+    f.portal_url = TextEdit::new(integration.portal_url.as_str());
+    f.portal_region = RegionChoice::new(integration.portal_region.as_str());
+    f.alias.focused = true;
+    f.open = true;
+}
+
+/// Closes the form and wipes it. Ignored while a save runs: its result goes to this form.
 fn cancel(s: &mut Ui) {
     if s.integration.saving.is_some() {
         return;
@@ -94,21 +127,38 @@ fn cancel(s: &mut Ui) {
     s.integration.reset();
 }
 
-/// Sends the form to core, off the render thread: `create_integration` writes the workspace
-/// file. [`done`] gets the result. Ignored unless the form can submit.
+/// Sends the form to core, off the render thread: `create_integration` and
+/// `update_integration` write the workspace file, and an edit of the portal deletes the token
+/// in the keychain. [`done`] gets the result. Ignored unless the form can submit.
 fn submit(s: &mut Ui, _tx: &mut Tx) {
     let f = &mut s.integration;
     if !f.open || !f.can_submit() {
         return;
     }
-    let req = NewIntegration {
-        alias: f.alias.text.clone(),
-        portal_url: f.portal_url.text.clone(),
-        portal_region: f.portal_region.region.clone(),
-    };
+    let (alias, portal_url, portal_region) = (
+        f.alias.text.clone(),
+        f.portal_url.text.clone(),
+        f.portal_region.region.clone(),
+    );
     let leapp = s.leapp.clone();
-    let task =
-        s.rt.spawn_blocking(move || leapp.create_integration(req).map(drop));
+    let task = match f.editing {
+        None => s.rt.spawn_blocking(move || {
+            let req = NewIntegration {
+                alias,
+                portal_url,
+                portal_region,
+            };
+            leapp.create_integration(req).map(drop)
+        }),
+        Some(id) => s.rt.spawn_blocking(move || {
+            let req = IntegrationUpdate {
+                alias,
+                portal_url,
+                portal_region,
+            };
+            leapp.update_integration(id, req)
+        }),
+    };
     let token = f.next_token;
     f.next_token = token.wrapping_add(1);
     f.saving = Some(token);
@@ -124,8 +174,8 @@ fn submit(s: &mut Ui, _tx: &mut Tx) {
     });
 }
 
-/// The result of the create with `token`. Success closes the form. An error shows under its
-/// field, or under the form; the form stays open. A result of another create only shows its
+/// The result of the save with `token`. Success closes the form. An error shows under its
+/// field, or under the form; the form stays open. A result of another save only shows its
 /// error in the toast.
 pub(crate) fn done(s: &mut Ui, token: u64, result: leapp_core::Result<()>) {
     let f = &mut s.integration;
@@ -222,9 +272,19 @@ pub(crate) fn build(s: &Ui, k: &Kit, layer: &mut Vec<El>) {
                 .font(k.ty.small)
                 .color(k.c.danger.fg)
         }))
-        .child(buttons(k, f.can_submit(), f.saving.is_some()));
+        .child(buttons(
+            k,
+            f.editing.is_some(),
+            f.can_submit(),
+            f.saving.is_some(),
+        ));
+    let title = if f.editing.is_some() {
+        "Edit AWS SSO integration"
+    } else {
+        "Add AWS SSO integration"
+    };
     // The rune-kit `Dialog` keys its panel `<key>-dialog`.
-    Dialog::new("dlg-intg", "Add AWS SSO integration")
+    Dialog::new("dlg-intg", title)
         .width(DIALOG_WIDTH)
         .fit()
         .open(true)
@@ -233,9 +293,9 @@ pub(crate) fn build(s: &Ui, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-/// Cancel and Add. Cancel is disabled while a create runs; Add is disabled until the required
-/// fields are filled, and while a create runs.
-fn buttons(k: &Kit, can_submit: bool, saving: bool) -> El {
+/// Cancel, and Add (or Save in edit mode). Cancel is disabled while a save runs; Add and Save
+/// are disabled until the required fields are filled, and while a save runs.
+fn buttons(k: &Kit, editing: bool, can_submit: bool, saving: bool) -> El {
     row()
         .w_full()
         .pt(8.0)
@@ -250,7 +310,7 @@ fn buttons(k: &Kit, can_submit: bool, saving: bool) -> El {
                 .key("btn-integration-cancel"),
         )
         .child(
-            Button::new("Add")
+            Button::new(if editing { "Save" } else { "Add" })
                 .disabled(!can_submit)
                 .on_press_tx(submit)
                 .build(k)

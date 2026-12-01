@@ -44,9 +44,10 @@ pub struct Integration {
 }
 
 impl Integration {
-    /// Whether the access token is still valid at `now`.
+    /// Whether the access token is usable at `now`: more than `SSO_TOKEN_MARGIN` is left. This
+    /// is the rule of a sync (F45-D13), so an online integration syncs with no login.
     pub fn is_online(&self, now: Timestamp) -> bool {
-        self.access_token_expiration.is_some_and(|e| now < e)
+        crate::sso::token_is_usable(self.access_token_expiration, now)
     }
 }
 

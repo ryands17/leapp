@@ -5,29 +5,10 @@ mod common;
 
 use std::time::Duration;
 
-use common::AppHarness;
-use fake_aws::FakeAccount;
-use leapp_core::{IntegrationId, SessionId, SessionKind};
+use common::{AppHarness, sso_session, two_accounts};
+use leapp_core::IntegrationId;
 
 const PORTAL_URL: &str = "https://my-org.awsapps.com/start";
-
-/// Two accounts with two roles each: 4 sessions after a sync.
-fn two_accounts() -> Vec<FakeAccount> {
-    vec![
-        FakeAccount::new(
-            "111111111111",
-            "prod",
-            "prod@example.com",
-            &["Admin", "ReadOnly"],
-        ),
-        FakeAccount::new(
-            "222222222222",
-            "dev",
-            "dev@example.com",
-            &["Admin", "Deploy"],
-        ),
-    ]
-}
 
 /// Adds the integration `my-org` through the form (portal region `eu-west-1`) and returns its id.
 fn add_my_org(h: &mut AppHarness) -> IntegrationId {
@@ -43,20 +24,6 @@ fn add_my_org(h: &mut AppHarness) -> IntegrationId {
     h.tap("btn-integration-submit");
     h.settle(|ui| ui.workspace().integrations.len() == 1);
     h.rt.state.workspace().integrations[0].id
-}
-
-/// The SSO Role session of `account` and `role`.
-fn sso_session(h: &AppHarness, account: &str, role: &str) -> SessionId {
-    h.rt.state
-        .workspace()
-        .sessions
-        .iter()
-        .find(|s| {
-            matches!(&s.kind, SessionKind::SsoRole { account_id, role_name, .. }
-                if account_id == account && role_name == role)
-        })
-        .unwrap_or_else(|| panic!("no session for {account} {role}"))
-        .id
 }
 
 /// Adds `my-org`, logs in and syncs through the UI, and waits for its 4 rows. The token comes
@@ -86,7 +53,7 @@ fn add_an_integration_log_in_and_see_rows() {
     let mut h = AppHarness::new();
     add_and_sync(&mut h);
 
-    let sid = sso_session(&h, "111111111111", "Admin");
+    let sid = sso_session(&h.rt.state, "111111111111", "Admin");
     assert_eq!(
         h.text_of(&format!("cell-provider-{sid}")).as_deref(),
         Some("AWS Single Sign-On")
@@ -116,7 +83,7 @@ fn the_device_dialog_closes_after_the_login() {
 fn an_sso_row_starts() {
     let mut h = AppHarness::new();
     add_and_sync(&mut h);
-    let sid = sso_session(&h, "111111111111", "Admin");
+    let sid = sso_session(&h.rt.state, "111111111111", "Admin");
 
     h.tap(&format!("status-{sid}"));
     h.settle_with(|h| h.text_of(&format!("status-{sid}")).as_deref() == Some("active"));

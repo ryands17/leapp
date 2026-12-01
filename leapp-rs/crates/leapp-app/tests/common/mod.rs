@@ -7,12 +7,12 @@ use std::future::Future;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use fake_aws::FakeAws;
+use fake_aws::{FakeAccount, FakeAws};
 use jiff::Timestamp;
-use leapp_app::{Bridge, Ui, UiPrompter};
+use leapp_app::{Bridge, Msg, Ui, UiPrompter};
 use leapp_core::{
-    Clock, Config, Error, IntegrationId, Leapp, MemoryStore, NewIamUser, RecordingOpener,
-    SecretStore, SessionId, Sleeper,
+    Clock, Config, Error, IntegrationId, Leapp, MemoryStore, NewIamUser, NewIntegration,
+    RecordingOpener, SecretStore, SessionId, SessionKind, Sleeper,
 };
 use rune::clipboard::MemoryClipboard;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
@@ -289,6 +289,22 @@ impl AppHarness {
             .find_map(|e| e.text.clone())
     }
 
+    /// True if the element `key`, or an element inside it, shows exactly `text`.
+    pub fn shows(&self, key: &str, text: &str) -> bool {
+        let elements = self.rt.elements();
+        let Some(el) = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        else {
+            return false;
+        };
+        let prefix = format!("{}/", el.path);
+        elements
+            .iter()
+            .filter(|e| !e.exiting && (e.path == el.path || e.path.starts_with(&prefix)))
+            .any(|e| e.text.as_deref() == Some(text))
+    }
+
     /// True if a shown text element has exactly `text`.
     pub fn has_text(&self, text: &str) -> bool {
         self.rt
@@ -396,6 +412,64 @@ pub fn mfa_iam_user(name: &str, profile: &str) -> NewIamUser {
 }
 
 pub const MFA_DEVICE: &str = "arn:aws:iam::123456789012:mfa/dev";
+
+/// Two accounts with two roles each: 4 sessions after a sync.
+pub fn two_accounts() -> Vec<FakeAccount> {
+    vec![
+        FakeAccount::new(
+            "111111111111",
+            "prod",
+            "prod@example.com",
+            &["Admin", "ReadOnly"],
+        ),
+        FakeAccount::new(
+            "222222222222",
+            "dev",
+            "dev@example.com",
+            &["Admin", "Deploy"],
+        ),
+    ]
+}
+
+/// Creates the integration `my-org` through core, then taps `Log in and sync` in its menu and
+/// waits for its 4 rows (see [`synced_integration`]).
+pub fn synced_my_org(h: &mut AppHarness) -> IntegrationId {
+    synced_integration(h, "my-org")
+}
+
+/// Creates the integration `alias` (portal `https://<alias>.awsapps.com/start`, region
+/// `eu-west-1`) through core, then taps `Log in and sync` in its menu and waits for its 4 rows
+/// ([`two_accounts`]). The fake gives the token at the first poll, so the device-code dialog
+/// needs no answer. The harness clock does not move.
+pub fn synced_integration(h: &mut AppHarness, alias: &str) -> IntegrationId {
+    h.fake.set_sso_accounts(two_accounts());
+    let id = h
+        .leapp
+        .create_integration(NewIntegration {
+            alias: alias.to_string(),
+            portal_url: format!("https://{alias}.awsapps.com/start"),
+            portal_region: "eu-west-1".to_string(),
+        })
+        .unwrap();
+    h.bridge.send(Msg::Refreshed);
+    h.settle_with(|h| h.has(&format!("nav-integration-{id}")));
+    h.tap_integration_menu_item(id, "Log in and sync");
+    h.settle(|ui| ui.workspace().sessions_of(id).len() == 4 && ui.pending_question_count() == 0);
+    id
+}
+
+/// The SSO Role session of `account` and `role`.
+pub fn sso_session(ui: &Ui, account: &str, role: &str) -> SessionId {
+    ui.workspace()
+        .sessions
+        .iter()
+        .find(|s| {
+            matches!(&s.kind, SessionKind::SsoRole { account_id, role_name, .. }
+                if account_id == account && role_name == role)
+        })
+        .unwrap_or_else(|| panic!("no session for {account} {role}"))
+        .id
+}
 
 /// A clock that starts at the real time and moves only when a test advances it.
 pub struct ManualClock(Mutex<Timestamp>);

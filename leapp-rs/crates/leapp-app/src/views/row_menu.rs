@@ -45,8 +45,8 @@ pub(crate) fn build(s: &Ui, session: &Session, k: &Kit, layer: &mut Vec<El>) -> 
 }
 
 /// The items, in this order (spec 14.3 without the F6 and F7 items): Start or Stop, Change
-/// region, Change named profile, Copy account number, Copy role ARN (chained sessions only),
-/// Edit (not for SSO Role sessions: a sync makes them), Delete.
+/// region, Change named profile, Copy account number, Copy role ARN (chained and SSO Role
+/// sessions), Edit (not for SSO Role sessions: a sync makes them), Delete.
 fn items(session: &Session) -> Vec<MenuItem> {
     let id = session.id;
     // A pending session can not start, stop or change now.
@@ -93,7 +93,13 @@ fn items(session: &Session) -> Vec<MenuItem> {
         });
     let role_arn = match &session.kind {
         SessionKind::IamRoleChained { role_arn, .. } => Some(role_arn.clone()),
-        SessionKind::IamUser { .. } | SessionKind::SsoRole { .. } => None,
+        // A real ARN (F45-D16), not the Leapp format that the workspace keeps.
+        SessionKind::SsoRole {
+            account_id,
+            role_name,
+            ..
+        } => Some(format!("arn:aws:iam::{account_id}:role/{role_name}")),
+        SessionKind::IamUser { .. } => None,
     };
     let editable = !matches!(session.kind, SessionKind::SsoRole { .. });
     let copy_role_arn = role_arn.map(|arn| {

@@ -5,13 +5,59 @@
 use rune::{El, TextStyle, col, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 
-use crate::Ui;
+use crate::{Msg, Question, Ui};
 
 const DIALOG_WIDTH: f32 = 420.0;
 
 /// The size and the line height of the user code.
 const CODE_SIZE: f32 = 32.0;
 const CODE_LINE_HEIGHT: f32 = 40.0;
+
+impl Ui {
+    /// Cancels the login of the device-code question in front. Ignored until it is armed.
+    pub(crate) fn cancel_device_code(&mut self) {
+        if !self.question_armed || self.pending_device_code().is_none() {
+            return;
+        }
+        if let Some(Question::DeviceCode { reply, .. }) = self.pop_question() {
+            // The login can end before the cancel: then nobody waits for it.
+            let _ = reply.send(());
+        }
+    }
+
+    /// Opens the URL of the device-code question in front again, off the render thread. An
+    /// error shows in the toast. Ignored until it is armed.
+    pub(crate) fn open_device_code_url(&mut self) {
+        if !self.question_armed {
+            return;
+        }
+        let Some(url) = self
+            .pending_device_code()
+            .map(|c| c.verification_uri_complete.clone())
+        else {
+            return;
+        };
+        let leapp = self.leapp.clone();
+        let bridge = self.bridge.clone();
+        self.rt.spawn_blocking(move || {
+            if let Err(e) = leapp.open_url(&url) {
+                bridge.send(Msg::Failed(e.to_string()));
+            }
+        });
+    }
+
+    /// Removes the device-code question `token` from the line, wherever it is: its login ended.
+    pub(crate) fn close_device_code(&mut self, token: u64) {
+        let is_it =
+            |q: &Question| matches!(q, Question::DeviceCode { token: t, .. } if *t == token);
+        if self.questions.front().is_some_and(is_it) {
+            // The next question starts its own arming delay.
+            self.pop_question();
+        } else {
+            self.questions.retain(|q| !is_it(q));
+        }
+    }
+}
 
 /// Adds the dialog to `layer` when the question in front is a device-code question.
 pub(crate) fn build(s: &Ui, k: &Kit, layer: &mut Vec<El>) {

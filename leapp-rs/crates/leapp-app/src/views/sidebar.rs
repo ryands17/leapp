@@ -1,33 +1,56 @@
 //! The sidebar of the main window (spec 14.1, 14.2): "All Sessions", then the AWS SSO
-//! integrations, each with its `⋯` menu.
+//! integrations, each with its online dot and its `⋯` menu. A tap on an item sets the filter of
+//! the table.
 
 use leapp_core::Integration;
-use rune::{El, col, row, text};
-use rune_kit::{IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement};
+use rune::{Color, El, Icon, col, el, oklch, row, text};
+use rune_kit::{IconButton, IconButtonVariant, Kit};
 
-use super::row_menu::ELLIPSIS;
 use crate::Ui;
 
 pub(crate) const SIDEBAR_WIDTH: f32 = 220.0;
 
+/// The `⊕` beside `Integrations`: a circle with a plus in it.
+static PLUS_CIRCLE: Icon = Icon {
+    name: "leapp-sidebar-plus-circle",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="6.5" stroke="currentColor"/><path d="M8 5V11M5 8H11" stroke="currentColor" stroke-linecap="round"/>"#,
+};
+
+/// The dot of an online integration.
+fn green() -> Color {
+    oklch(0.7, 0.17, 145.0)
+}
+
 /// The sidebar. Its integration menus go to `layer`.
 pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>, top: f32) -> El {
-    let all_sessions = row()
+    let filter = s.filter();
+    let all_sessions = nav_item(k, filter.is_none())
         .key("nav-all-sessions")
         .role("button")
         .label("All Sessions")
-        .h(32.0)
         .px(10.0)
-        .center_y()
-        .radius(k.radius.md)
-        .fill(k.c.layer_02)
+        .on_press(|s: &mut Ui| s.set_filter(None))
         .child(text("All Sessions").font(k.ty.ui).color(k.c.text_base));
-    let header = row().h(32.0).px(10.0).pt(16.0).center_y().child(
-        text("Integrations")
-            .key("nav-integrations")
-            .font(k.ty.ui)
-            .color(k.c.text_muted),
-    );
+    let add = IconButton::new(&PLUS_CIRCLE)
+        .variant(IconButtonVariant::Ghost)
+        .label("Add AWS SSO integration")
+        .on_press(super::integration_dialog::open)
+        .build(k)
+        .key("btn-add-integration");
+    let header = row()
+        .h(32.0)
+        .pl(10.0)
+        .pt(16.0)
+        .center_y()
+        .child(
+            text("Integrations")
+                .key("nav-integrations")
+                .font(k.ty.ui)
+                .color(k.c.text_muted),
+        )
+        .child(el().grow(1.0))
+        .child(add);
     let mut sidebar = col()
         .key("sidebar")
         .w(SIDEBAR_WIDTH)
@@ -40,56 +63,76 @@ pub(crate) fn view(s: &Ui, k: &Kit, layer: &mut Vec<El>, top: f32) -> El {
         .child(all_sessions)
         .child(header);
     for integration in &s.ws.integrations {
-        sidebar = sidebar.child(integration_item(s, integration, k, layer));
+        let selected = filter == Some(integration.id);
+        sidebar = sidebar.child(integration_item(s, integration, selected, k, layer));
     }
     sidebar
 }
 
-/// One integration: its alias, keyed `nav-integration-<id>`, and its `⋯` button, keyed
-/// `integration-menu-<id>`, which opens the menu keyed `imenu-<id>`.
-fn integration_item(s: &Ui, integration: &Integration, k: &Kit, layer: &mut Vec<El>) -> El {
+/// A row of the sidebar. The selected one has the `layer_02` fill.
+fn nav_item(k: &Kit, selected: bool) -> El {
+    let item = row().h(32.0).center_y().radius(k.radius.md);
+    if selected {
+        item.fill(k.c.layer_02)
+    } else {
+        item
+    }
+}
+
+/// Whether the integration is online now, and the label of its dot (spec 14.2):
+/// `online, expires in N hours` (N rounded down, at least 1; `1 hour` for 1), else `offline`.
+/// Online has the rule of a sync (`Integration::is_online`).
+fn dot_state(s: &Ui, integration: &Integration) -> (bool, String) {
+    let now = s.leapp.now();
+    let hours = integration
+        .access_token_expiration
+        .filter(|_| integration.is_online(now))
+        .map(|e| e.duration_since(now).as_secs() / 3600);
+    let label = match hours {
+        None => "offline".to_string(),
+        Some(..=1) => "online, expires in 1 hour".to_string(),
+        Some(n) => format!("online, expires in {n} hours"),
+    };
+    (hours.is_some(), label)
+}
+
+/// One integration: its dot, keyed `dot-integration-<id>`; its alias, keyed
+/// `nav-integration-<id>`, which sets the filter; and its `⋯` menu.
+fn integration_item(
+    s: &Ui,
+    integration: &Integration,
+    selected: bool,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> El {
     let id = integration.id;
+    let (online, label) = dot_state(s, integration);
+    let dot = el()
+        .key(format!("dot-integration-{id}"))
+        .role("status")
+        .label(label)
+        .size(8.0, 8.0)
+        .radius(4.0)
+        .fill(if online { green() } else { k.c.layer_03 });
     let alias = row()
         .key(format!("nav-integration-{id}"))
         .role("button")
         .label(integration.alias.as_str())
+        .on_press(move |s: &mut Ui| s.set_filter(Some(id)))
+        .h_full()
         .grow(1.0)
         .min_w(0.0)
+        .center_y()
         .child(
             text(integration.alias.clone())
                 .font(k.ty.ui)
                 .color(k.c.text_base)
                 .truncate(),
         );
-    let button = IconButton::new(&ELLIPSIS)
-        .variant(IconButtonVariant::Ghost)
-        .label("Integration actions")
-        .on_press(move |s: &mut Ui| s.open_integration_menu(id))
-        .build(k)
-        .key(format!("integration-menu-{id}"));
-    let open = s.integration_menu() == Some(id);
-    let mut menu = Menu::new(format!("imenu-{id}"))
-        .trigger(button)
-        .open(open)
-        .placement(Placement::BottomStart)
-        .on_close(|s: &mut Ui| s.close_integration_menu());
-    if open {
-        // "Log in and sync" while offline; "Sync" while the token is valid (spec 14.2).
-        let label = if integration.is_online(s.leapp.now()) {
-            "Sync"
-        } else {
-            "Log in and sync"
-        };
-        menu = menu.item(MenuItem::new(label).on_select(move |s: &mut Ui| {
-            s.close_integration_menu();
-            s.sync_integration(id);
-        }));
-    }
-    row()
-        .h(32.0)
+    nav_item(k, selected)
         .pl(10.0)
-        .center_y()
-        .gap(4.0)
+        .gap(8.0)
+        .child(dot)
         .child(alias)
-        .child(menu.build(k, layer))
+        .child(super::integration_menu::build(s, integration, k, layer))
 }

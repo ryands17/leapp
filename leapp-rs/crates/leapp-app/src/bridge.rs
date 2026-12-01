@@ -59,7 +59,7 @@ pub enum Msg {
     },
     /// The login of the device-code question `token` ended. `poll` removes the question.
     DeviceCodeClosed { token: u64 },
-    /// The create of the integration form that it sent with `token` ended.
+    /// The create or edit of the integration form that it sent with `token` ended.
     IntegrationDone {
         token: u64,
         result: Result<(), Error>,

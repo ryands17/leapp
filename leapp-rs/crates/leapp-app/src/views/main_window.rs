@@ -1,9 +1,9 @@
 //! The main window: a sidebar on the left; a toolbar and the session table on the right
 //! (spec 14.1).
 
-use leapp_core::{Session, SessionKind, SessionStatus, Workspace};
+use leapp_core::{IntegrationId, Session, SessionKind, SessionStatus, Workspace};
 use rune::{Color, El, Icon, ScrollSpec, col, el, hairline, oklch, row, text};
-use rune_kit::{Button, IconButton, IconButtonVariant, Kit, Spinner};
+use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Spinner};
 
 use super::row_menu::MENU_BUTTON_WIDTH;
 use super::sidebar::SIDEBAR_WIDTH;
@@ -110,16 +110,36 @@ fn empty_state(k: &Kit) -> El {
                 .color(k.c.text_muted),
         )
         .child(
-            Button::new("Add session")
-                .on_press(super::type_chooser::open)
-                .build(k)
-                .key("btn-empty-add-session"),
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new("Add session")
+                        .on_press(super::type_chooser::open)
+                        .build(k)
+                        .key("btn-empty-add-session"),
+                )
+                .child(
+                    Button::new("Add AWS SSO integration")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(super::integration_dialog::open)
+                        .build(k)
+                        .key("btn-empty-add-integration"),
+                ),
         )
 }
 
-/// Active sessions first, then the others. Each group in name order.
-fn sorted(ws: &Workspace) -> Vec<&Session> {
-    let mut sessions: Vec<&Session> = ws.sessions.iter().collect();
+/// The sessions that the filter lets through (all, or the SSO Role sessions of one
+/// integration): active sessions first, then the others. Each group in name order.
+fn sorted(ws: &Workspace, filter: Option<IntegrationId>) -> Vec<&Session> {
+    let mut sessions: Vec<&Session> = ws
+        .sessions
+        .iter()
+        .filter(|s| match (filter, &s.kind) {
+            (None, _) => true,
+            (Some(id), SessionKind::SsoRole { integration_id, .. }) => *integration_id == id,
+            (Some(_), SessionKind::IamUser { .. } | SessionKind::IamRoleChained { .. }) => false,
+        })
+        .collect();
     sessions.sort_by(|a, b| {
         let not_active = |s: &Session| s.status != SessionStatus::Active;
         (not_active(a), &a.name).cmp(&(not_active(b), &b.name))
@@ -146,7 +166,7 @@ fn table(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(el().w(MENU_BUTTON_WIDTH))
         .child(el().w(STATUS_WIDTH));
     let mut rows = col().w_full();
-    for session in sorted(ws) {
+    for session in sorted(ws, s.filter()) {
         let menu = super::row_menu::build(s, session, k, layer);
         rows = rows.child(session_row(ws, session, menu, k));
     }

@@ -200,7 +200,15 @@ pub(crate) fn parent_options(ws: &Workspace, edited: Option<SessionId>) -> Vec<C
     ws.sessions
         .iter()
         .filter(|s| !excluded.contains(&s.id))
-        .map(|s| ComboboxOption::new(s.id.to_string(), s.name.as_str()))
+        .map(|s| match &s.kind {
+            // Roles of one account have the same name (F45-D17): `<account name> (<role name>)`.
+            SessionKind::SsoRole { role_name, .. } => {
+                ComboboxOption::new(s.id.to_string(), format!("{} ({role_name})", s.name))
+            }
+            SessionKind::IamUser { .. } | SessionKind::IamRoleChained { .. } => {
+                ComboboxOption::new(s.id.to_string(), s.name.as_str())
+            }
+        })
         .collect()
 }
 
