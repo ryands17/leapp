@@ -2348,6 +2348,8 @@ name = "leapp-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "aws-sdk-sso",
+ "aws-sdk-ssooidc",
  "aws-sdk-sts",
  "fake-aws",
  "jiff",

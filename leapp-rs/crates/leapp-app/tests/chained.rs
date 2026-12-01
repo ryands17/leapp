@@ -41,7 +41,9 @@ fn clear(h: &mut AppHarness, field: &str) {
 fn role_arn(h: &AppHarness, id: SessionId) -> String {
     match &h.leapp.workspace().session(id).unwrap().kind {
         SessionKind::IamRoleChained { role_arn, .. } => role_arn.clone(),
-        SessionKind::IamUser { .. } => panic!("not a chained session"),
+        SessionKind::IamUser { .. } | SessionKind::SsoRole { .. } => {
+            panic!("not a chained session")
+        }
     }
 }
 

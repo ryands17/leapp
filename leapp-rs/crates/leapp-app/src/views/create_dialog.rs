@@ -92,10 +92,16 @@ impl FieldErrors {
             Field::Profile => &mut self.profile,
             Field::Region => &mut self.region,
             Field::MfaDevice => &mut self.mfa_device,
-            // The IAM User form has none of these fields: they are in the chained form.
-            Field::ParentSession | Field::RoleArn | Field::RoleSessionName | Field::ExternalId => {
-                &mut self.form
-            }
+            // The IAM User form has none of these fields: they are in the chained form or the
+            // integration form.
+            Field::ParentSession
+            | Field::RoleArn
+            | Field::RoleSessionName
+            | Field::ExternalId
+            | Field::Alias
+            | Field::PortalUrl
+            | Field::PortalRegion
+            | Field::SessionRegion => &mut self.form,
         }
     }
 }

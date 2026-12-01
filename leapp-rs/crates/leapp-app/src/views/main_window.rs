@@ -257,14 +257,17 @@ fn provider_label(kind: &SessionKind) -> &'static str {
     match kind {
         SessionKind::IamUser { .. } => "IAM User",
         SessionKind::IamRoleChained { .. } => "IAM Role Chained",
+        SessionKind::SsoRole { .. } => "AWS Single Sign-On",
     }
 }
 
-/// Leapp's chip colour of each provider: IAM User orange, IAM Role Chained purple.
+/// Leapp's chip colour of each provider: IAM User orange, IAM Role Chained purple, AWS Single
+/// Sign-On red.
 fn provider_color(kind: &SessionKind) -> Color {
     match kind {
         SessionKind::IamUser { .. } => orange(),
         SessionKind::IamRoleChained { .. } => super::chained_dialog::purple(),
+        SessionKind::SsoRole { .. } => oklch(0.6, 0.2, 25.0),
     }
 }
 

@@ -4,14 +4,13 @@ use std::time::Duration;
 
 use aws_sdk_sts::config::timeout::TimeoutConfig;
 use aws_sdk_sts::config::{BehaviorVersion, Credentials, Region, retry::RetryConfig};
-use aws_sdk_sts::error::{DisplayErrorContext, ProvideErrorMetadata};
 use aws_sdk_sts::primitives::DateTime;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::Leapp;
 use crate::aws_files::SectionBody;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, aws_message};
 use crate::model::{Session, SessionId, SessionKind};
 use crate::regions::DEFAULT_REGION;
 
@@ -73,7 +72,9 @@ impl Leapp {
 
         let mfa = match &session.kind {
             SessionKind::IamUser { mfa_device, .. } => mfa_device.clone(),
-            SessionKind::IamRoleChained { .. } => return Err(Error::WrongSessionType(session.id)),
+            SessionKind::IamRoleChained { .. } | SessionKind::SsoRole { .. } => {
+                return Err(Error::WrongSessionType(session.id));
+            }
         };
         // No lock is held here: the prompter may wait for the user.
         let token_code = match mfa {
@@ -290,15 +291,4 @@ pub(super) fn expiration_of(expiration: &DateTime) -> Result<Timestamp> {
     let invalid = || Error::Aws("AWS returned an invalid expiration time".into());
     let nanos = i32::try_from(expiration.subsec_nanos()).map_err(|_| invalid())?;
     Timestamp::new(expiration.secs(), nanos).map_err(|_| invalid())
-}
-
-/// The message from AWS if there is one and it is not empty, else the full error chain.
-pub(super) fn aws_message<E>(error: &aws_sdk_sts::error::SdkError<E>) -> String
-where
-    E: ProvideErrorMetadata + std::error::Error + 'static,
-{
-    match error.message().map(str::trim) {
-        Some(message) if !message.is_empty() => message.to_string(),
-        _ => DisplayErrorContext(error).to_string(),
-    }
 }

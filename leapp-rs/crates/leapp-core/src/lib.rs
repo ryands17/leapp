@@ -3,12 +3,14 @@
 mod aws_files;
 mod config;
 mod error;
+mod integrations;
 mod model;
 mod profiles;
 mod refresh;
 pub mod regions;
 mod secrets;
 mod sessions;
+mod sso;
 mod store;
 
 use std::collections::{HashMap, HashSet};
@@ -17,21 +19,29 @@ use std::sync::Mutex;
 
 use uuid::Uuid;
 
-pub use config::{Clock, Config, Endpoints, Prompter, SystemClock};
+use jiff::Timestamp;
+
+pub use config::{
+    Clock, Config, DeviceCode, Endpoints, Opener, Prompter, RecordingOpener, Sleeper, SystemClock,
+    SystemOpener, TokioSleeper,
+};
 pub use error::{Error, Field, Result};
 pub use model::{
-    IamRoleChainedUpdate, IamUserUpdate, ManagedProfile, NamedProfile, NewIamRoleChained,
-    NewIamUser, Session, SessionId, SessionKind, SessionStatus, Settings, Workspace,
+    IamRoleChainedUpdate, IamUserUpdate, Integration, IntegrationId, ManagedProfile, NamedProfile,
+    NewIamRoleChained, NewIamUser, NewIntegration, Session, SessionId, SessionKind, SessionStatus,
+    Settings, Workspace,
 };
 pub use refresh::{REFRESH_TICK, RefreshFailure, RefreshReport, SESSION_DURATION};
 pub use secrets::{KeychainStore, MemoryStore, SecretStore};
 pub use sessions::{ASSUME_ROLE_DURATION, DEFAULT_ROLE_SESSION_NAME, TOKEN_REUSE_MARGIN};
+pub use sso::{SSO_MAX_TPS, SSO_PAGE_SIZE, SSO_TOKEN_MARGIN, SyncProgress, SyncReport};
 
 pub struct Leapp {
     config: Config,
     workspace_path: PathBuf,
     state: Mutex<State>,
-    /// Makes a check of `key_generation` and the keychain write of a parent token one step,
+    /// Makes a check of `key_generation` and the keychain write of a parent token (or of
+    /// `login_generation` and the write of an SSO access token) one step,
     /// without the `state` lock: a keychain write can wait for a macOS prompt, and the `state`
     /// lock must stay free for the UI. Take it before `state`, never while `state` is held.
     token_lock: Mutex<()>,
@@ -58,6 +68,9 @@ struct State {
     /// saves; a start of such a session returns `Error::ProfilePending`, so that it cannot read
     /// keys that the edit may still put back.
     editing: HashSet<SessionId>,
+    /// Bumped by each change that makes a login in flight invalid (missing = 0). A login notes
+    /// it at its start and keeps its token only if it is unchanged (F45-D4).
+    login_generation: HashMap<IntegrationId, u64>,
 }
 
 impl Leapp {
@@ -73,6 +86,7 @@ impl Leapp {
                 releasing: HashSet::new(),
                 key_generation: HashMap::new(),
                 editing: HashSet::new(),
+                login_generation: HashMap::new(),
             }),
             token_lock: Mutex::new(()),
         })
@@ -81,6 +95,17 @@ impl Leapp {
     /// A copy of the current workspace.
     pub fn workspace(&self) -> Workspace {
         self.state.lock().unwrap().ws.clone()
+    }
+
+    /// The time of the config clock.
+    pub fn now(&self) -> Timestamp {
+        self.config.clock.now()
+    }
+
+    /// Opens `url` with the config opener (the "Open browser again" button of the device-code
+    /// dialog).
+    pub fn open_url(&self, url: &str) -> Result<()> {
+        self.config.opener.open_url(url)
     }
 
     /// Saves the settings. The default region must be one of `regions::REGIONS`.

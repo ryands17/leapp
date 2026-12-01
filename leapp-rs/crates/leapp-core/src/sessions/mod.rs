@@ -4,6 +4,7 @@ mod chained;
 mod change;
 mod edit;
 mod iam_user;
+mod sso_role;
 
 pub use chained::{ASSUME_ROLE_DURATION, DEFAULT_ROLE_SESSION_NAME};
 use iam_user::Issued;

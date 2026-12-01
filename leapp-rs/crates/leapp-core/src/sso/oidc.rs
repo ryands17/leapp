@@ -1,0 +1,251 @@
+//! The device-code login of an AWS SSO integration (spec 11.4, design option A): no refresh
+//! token, each login registers a new client.
+
+use std::time::Duration;
+
+use aws_sdk_ssooidc::config::retry::RetryConfig;
+use aws_sdk_ssooidc::config::timeout::TimeoutConfig;
+use aws_sdk_ssooidc::config::{BehaviorVersion, Region};
+use jiff::{SignedDuration, Timestamp};
+
+use super::{SSO_TIMEOUT, SSO_TOKEN_MARGIN, token_key};
+use crate::config::DeviceCode;
+use crate::error::{Error, Result, aws_message};
+use crate::model::IntegrationId;
+use crate::{Leapp, State, store};
+
+const CLIENT_NAME: &str = "leapp-rs";
+const CLIENT_TYPE: &str = "public";
+const GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
+/// The wait between two `CreateToken` calls if AWS gives no interval.
+const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The access token of a login, and when it ends. It is a secret: no `Debug`.
+struct Token {
+    access_token: String,
+    expires_in: i32,
+}
+
+impl Leapp {
+    /// The access token of the integration: the one in the secret store while it has more than
+    /// `SSO_TOKEN_MARGIN` left, else a new one from a login.
+    pub(crate) async fn sso_token(&self, id: IntegrationId) -> Result<String> {
+        let expiration = {
+            let state = self.state.lock().unwrap();
+            state
+                .ws
+                .integration(id)
+                .ok_or(Error::IntegrationNotFound(id))?
+                .access_token_expiration
+        };
+        // The keychain is read without the `state` lock.
+        if let Some(expiration) = expiration
+            && expiration.duration_since(self.config.clock.now()) > SSO_TOKEN_MARGIN
+            && let Some(token) = self.config.secrets.get(&token_key(id))?
+        {
+            return Ok(token);
+        }
+        self.login(id).await
+    }
+
+    /// Logs in to the integration with the device code (spec 11.4 steps 2 to 4):
+    /// `RegisterClient`, `StartDeviceAuthorization`, the browser, then `CreateToken` until the
+    /// user confirms the code. The device-code question runs while the poll runs; a cancel ends
+    /// the login with `Error::SsoLoginCancelled`, and the end of the login drops the question
+    /// (F45-D8). The new token goes in the secret store, its end in the workspace.
+    pub(crate) async fn login(&self, id: IntegrationId) -> Result<String> {
+        let (alias, portal_url, portal_region, generation) = {
+            let state = self.state.lock().unwrap();
+            if state.closing {
+                return Err(Error::Closing);
+            }
+            let integration = state
+                .ws
+                .integration(id)
+                .ok_or(Error::IntegrationNotFound(id))?;
+            (
+                integration.alias.clone(),
+                integration.portal_url.clone(),
+                integration.portal_region.clone(),
+                login_generation(&state, id),
+            )
+        };
+        let client = self.oidc_client(&portal_region);
+        let registered = client
+            .register_client()
+            .client_name(CLIENT_NAME)
+            .client_type(CLIENT_TYPE)
+            .send()
+            .await
+            .map_err(|e| Error::Aws(aws_message(&e)))?;
+        let client_id = registered.client_id().ok_or_else(|| missing("client ID"))?;
+        let client_secret = registered
+            .client_secret()
+            .ok_or_else(|| missing("client secret"))?;
+        let device = client
+            .start_device_authorization()
+            .client_id(client_id)
+            .client_secret(client_secret)
+            .start_url(&portal_url)
+            .send()
+            .await
+            .map_err(|e| Error::Aws(aws_message(&e)))?;
+        let device_code = device.device_code().ok_or_else(|| missing("device code"))?;
+        let code = DeviceCode {
+            integration_alias: alias,
+            user_code: device
+                .user_code()
+                .ok_or_else(|| missing("user code"))?
+                .to_string(),
+            verification_uri_complete: device
+                .verification_uri_complete()
+                .or(device.verification_uri())
+                .ok_or_else(|| missing("verification URL"))?
+                .to_string(),
+        };
+        // The dialog shows the code and can open the URL again, so a failed open does not end
+        // the login.
+        let _ = self.config.opener.open_url(&code.verification_uri_complete);
+
+        let poll = self.poll_token(
+            &client,
+            client_id,
+            client_secret,
+            device_code,
+            device.interval(),
+        );
+        let token = tokio::select! {
+            biased;
+            () = self.config.prompter.show_device_code(&code) => {
+                return Err(Error::SsoLoginCancelled);
+            }
+            token = poll => token?,
+        };
+        let expiration = self
+            .config
+            .clock
+            .now()
+            .checked_add(SignedDuration::from_secs(token.expires_in.into()))
+            .map_err(|_| Error::Aws("AWS returned an invalid token lifetime".into()))?;
+        self.save_sso_token(id, &token.access_token, expiration, generation)?;
+        Ok(token.access_token)
+    }
+
+    /// Calls `CreateToken` after each wait of `interval` seconds until AWS gives the token. An
+    /// `AuthorizationPendingException` means that the user did not confirm the code yet.
+    async fn poll_token(
+        &self,
+        client: &aws_sdk_ssooidc::Client,
+        client_id: &str,
+        client_secret: &str,
+        device_code: &str,
+        interval: i32,
+    ) -> Result<Token> {
+        let wait = u64::try_from(interval)
+            .ok()
+            .filter(|s| *s > 0)
+            .map_or(DEFAULT_INTERVAL, Duration::from_secs);
+        loop {
+            self.config.sleeper.sleep(wait).await;
+            let result = client
+                .create_token()
+                .client_id(client_id)
+                .client_secret(client_secret)
+                .grant_type(GRANT_TYPE)
+                .device_code(device_code)
+                .send()
+                .await;
+            match result {
+                Ok(output) => {
+                    let access_token = output
+                        .access_token()
+                        .ok_or_else(|| missing("access token"))?;
+                    return Ok(Token {
+                        access_token: access_token.to_string(),
+                        expires_in: output.expires_in(),
+                    });
+                }
+                Err(e)
+                    if e.as_service_error()
+                        .is_some_and(|e| e.is_authorization_pending_exception()) => {}
+                Err(e) => return Err(Error::Aws(aws_message(&e))),
+            }
+        }
+    }
+
+    /// Keeps the access token of a login: writes it to the secret store and saves its end. It
+    /// does both only if the integration still exists and its login generation is the one that
+    /// the login noted at its start; else it returns `Error::IntegrationChanged` and keeps
+    /// nothing.
+    ///
+    /// The check and the keychain write are one step under `token_lock`. The `state` lock is held
+    /// only for the short checks, never during the keychain write, which can wait for a macOS
+    /// prompt.
+    pub(crate) fn save_sso_token(
+        &self,
+        id: IntegrationId,
+        token: &str,
+        expiration: Timestamp,
+        generation: u64,
+    ) -> Result<()> {
+        let _token = self.token_lock.lock().unwrap();
+        check_login(&self.state.lock().unwrap(), id, generation)?;
+        // No lock but `token_lock` is held here.
+        self.config.secrets.set(&token_key(id), token)?;
+        let mut state = self.state.lock().unwrap();
+        // The generation cannot change while `token_lock` is held; a delete of the integration
+        // can.
+        if let Err(e) = check_login(&state, id, generation) {
+            drop(state);
+            let _ = self.config.secrets.delete(&token_key(id));
+            return Err(e);
+        }
+        let mut next = state.ws.clone();
+        let integration = next
+            .integrations
+            .iter_mut()
+            .find(|i| i.id == id)
+            .expect("check_login found the integration");
+        integration.access_token_expiration = Some(expiration);
+        store::save(&self.workspace_path, &next)?;
+        state.ws = next;
+        Ok(())
+    }
+
+    /// An SSO-OIDC client in the portal region, with one try and a timeout (F45-D20).
+    fn oidc_client(&self, region: &str) -> aws_sdk_ssooidc::Client {
+        let mut config = aws_sdk_ssooidc::Config::builder()
+            .behavior_version(BehaviorVersion::latest())
+            .region(Region::new(region.to_string()))
+            .timeout_config(
+                TimeoutConfig::builder()
+                    .operation_timeout(SSO_TIMEOUT)
+                    .build(),
+            )
+            .retry_config(RetryConfig::standard().with_max_attempts(1));
+        if let Some(url) = &self.config.endpoints.sso_oidc {
+            config = config.endpoint_url(url);
+        }
+        aws_sdk_ssooidc::Client::from_conf(config.build())
+    }
+}
+
+/// The login generation of the integration (missing = 0).
+fn login_generation(state: &State, id: IntegrationId) -> u64 {
+    state.login_generation.get(&id).copied().unwrap_or(0)
+}
+
+/// Whether a login that started at `generation` may still keep its token.
+fn check_login(state: &State, id: IntegrationId, generation: u64) -> Result<()> {
+    if state.ws.integration(id).is_none() {
+        return Err(Error::IntegrationNotFound(id));
+    }
+    if login_generation(state, id) != generation {
+        return Err(Error::IntegrationChanged);
+    }
+    Ok(())
+}
+
+fn missing(what: &str) -> Error {
+    Error::Aws(format!("AWS returned no {what}"))
+}

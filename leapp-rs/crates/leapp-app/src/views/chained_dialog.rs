@@ -104,7 +104,14 @@ impl FieldErrors {
                 Field::Profile => &mut errors.profile,
                 Field::Region => &mut errors.region,
                 // The IAM User fields are not in this form.
-                Field::AccessKeyId | Field::SecretAccessKey | Field::MfaDevice => &mut errors.form,
+                // The IAM User and integration fields are not in this form.
+                Field::AccessKeyId
+                | Field::SecretAccessKey
+                | Field::MfaDevice
+                | Field::Alias
+                | Field::PortalUrl
+                | Field::PortalRegion
+                | Field::SessionRegion => &mut errors.form,
             },
             _ => &mut errors.form,
         };

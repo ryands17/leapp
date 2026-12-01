@@ -164,12 +164,13 @@ impl Ui {
 
     /// Opens the form of the type of session `id` in edit mode, filled from the workspace: the
     /// IAM User form (its key fields stay empty) or the IAM Role Chained form. Ignored while a
-    /// save of that form runs, or if the session is gone.
+    /// save of that form runs, if the session is gone, or for an SSO Role session.
     pub fn open_edit(&mut self, id: SessionId) {
         match self.ws.session(id).map(|s| &s.kind) {
             Some(SessionKind::IamUser { .. }) => views::create_dialog::open_edit(self, id),
             Some(SessionKind::IamRoleChained { .. }) => views::chained_dialog::open_edit(self, id),
-            None => {}
+            // A sync makes SSO Role sessions; they have no edit form.
+            Some(SessionKind::SsoRole { .. }) | None => {}
         }
     }
 

@@ -1,0 +1,48 @@
+//! AWS SSO integrations (spec 11.4): the device-code login, the portal calls and the sync.
+
+mod oidc;
+mod portal;
+mod sync;
+
+pub(crate) use portal::{RoleKeys, role_credentials};
+
+use std::time::Duration;
+
+use jiff::SignedDuration;
+
+use crate::model::IntegrationId;
+
+/// An access token is used while more than this is left; else the action logs in first
+/// (F45-D13).
+pub const SSO_TOKEN_MARGIN: SignedDuration = SignedDuration::from_secs(60);
+/// The page size of `ListAccounts` and `ListAccountRoles` (spec 11.4).
+pub const SSO_PAGE_SIZE: i32 = 30;
+/// At most this number of `ListAccountRoles` calls start in one throttle window (F45-D2).
+pub const SSO_MAX_TPS: usize = 5;
+
+/// The operation timeout of each SSO and SSO-OIDC call (F45-D20).
+const SSO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The result of a sync.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyncReport {
+    /// New sessions.
+    pub added: usize,
+    /// Sessions whose role is gone on the portal and that the sync deleted.
+    pub removed: usize,
+    /// Sessions whose role is gone, but that were busy; the next sync removes them (F45-D5).
+    pub kept_back: usize,
+}
+
+/// The progress of a sync: `done` of `total` accounts have their roles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyncProgress {
+    pub integration_id: IntegrationId,
+    pub done: usize,
+    pub total: usize,
+}
+
+/// The secret store key of the access token of an integration (F45-D10).
+pub(crate) fn token_key(id: IntegrationId) -> String {
+    format!("sso-token-{id}")
+}

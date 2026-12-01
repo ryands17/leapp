@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use leapp_core::Prompter;
+use leapp_core::{DeviceCode, Prompter};
 use rune::Waker;
 use tokio::sync::oneshot;
 
@@ -132,5 +132,11 @@ impl Prompter for UiPrompter {
             reply,
         });
         answer.await.ok().flatten()
+    }
+
+    /// A stub until the device-code dialog exists: it waits until core drops it (the login
+    /// ends), so the user cannot cancel yet.
+    async fn show_device_code(&self, _code: &DeviceCode) {
+        std::future::pending::<()>().await;
     }
 }
