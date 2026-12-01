@@ -39,8 +39,9 @@ impl Leapp {
     ///    accounts done after each account. An error here changes nothing and is returned.
     /// 2. In one workspace save: a session with a match gets the account name and email in
     ///    place (its id, region, profile, status and chained sessions stay). A role with no
-    ///    session gets a new `Inactive` session: name = account name, region = the default
-    ///    region, named profile `default`.
+    ///    session gets a new `Inactive` session: name = account name, region = the
+    ///    `session_region` of the integration, else the default region, named profile
+    ///    `default`.
     /// 3. Deletes each session of the integration whose role is gone with `delete_session` (an
     ///    `Active` one stops; its chained sessions go too). A session that is busy
     ///    (`Error::ProfilePending`) stays and counts in `SyncReport::kept_back`; the next sync
@@ -216,7 +217,10 @@ fn apply(ws: &mut Workspace, id: IntegrationId, candidates: Vec<Candidate>) -> D
             continue;
         }
         let profile_id = profile_id_for(ws, DEFAULT_PROFILE);
-        let region = ws.settings.default_region.clone();
+        let region = ws
+            .integration(id)
+            .and_then(|i| i.session_region.clone())
+            .unwrap_or_else(|| ws.settings.default_region.clone());
         ws.sessions.push(Session {
             id: Uuid::new_v4(),
             name: c.account_name,

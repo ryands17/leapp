@@ -284,10 +284,15 @@ pub struct NewIntegration {
     pub portal_url: String,
     /// One of `regions::REGIONS`.
     pub portal_region: String,
+    /// The region of new sessions that a sync adds. `None` or empty after trim: not set (new
+    /// sessions get the default region). Else one of `regions::REGIONS`. It changes no session
+    /// that is there already (design 4.1).
+    pub session_region: Option<String>,
 }
 
 /// New values for an AWS SSO integration: the fields of `NewIntegration`. A change of
-/// `portal_url` or `portal_region` ends the login (F45-D4). It holds no secrets.
+/// `portal_url` or `portal_region` ends the login (F45-D4). A change or a clear of
+/// `session_region` changes no session. It holds no secrets.
 #[derive(Clone, Debug)]
 pub struct IntegrationUpdate {
     pub alias: String,
@@ -295,6 +300,10 @@ pub struct IntegrationUpdate {
     pub portal_url: String,
     /// One of `regions::REGIONS`.
     pub portal_region: String,
+    /// The region of new sessions that a sync adds. `None` or empty after trim: not set (new
+    /// sessions get the default region). Else one of `regions::REGIONS`. It changes no session
+    /// that is there already (design 4.1).
+    pub session_region: Option<String>,
 }
 
 /// New values for an IAM User session. A key field that is `None` or empty after trim keeps the

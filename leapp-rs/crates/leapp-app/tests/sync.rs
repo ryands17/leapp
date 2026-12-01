@@ -17,6 +17,7 @@ fn offline_integration(h: &mut AppHarness, alias: &str) -> IntegrationId {
             alias: alias.to_string(),
             portal_url: format!("https://{alias}.awsapps.com/start"),
             portal_region: "eu-west-1".into(),
+            session_region: None,
         })
         .unwrap();
     h.bridge.send(Msg::Refreshed);

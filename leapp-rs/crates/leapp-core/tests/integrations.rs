@@ -70,6 +70,7 @@ fn update(alias: &str, portal_url: &str, portal_region: &str) -> IntegrationUpda
         alias: alias.into(),
         portal_url: portal_url.into(),
         portal_region: portal_region.into(),
+        session_region: None,
     }
 }
 
@@ -250,6 +251,7 @@ async fn delete_integration_removes_its_sessions_and_token() {
             alias: "other-org".into(),
             portal_url: "https://other-org.awsapps.com/start".into(),
             portal_region: "us-east-1".into(),
+            session_region: None,
         })
         .unwrap();
     h.leapp.sync_integration(b, &no_progress).await.unwrap();

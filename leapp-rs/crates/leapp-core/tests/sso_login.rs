@@ -272,6 +272,7 @@ async fn integration_input_is_checked() {
         alias: "other".into(),
         portal_url: "https://other.awsapps.com/start".into(),
         portal_region: "eu-west-1".into(),
+        session_region: None,
     };
 
     let cases: [(NewIntegration, Field); 3] = [
@@ -769,6 +770,7 @@ async fn the_portal_url_rules() {
             alias: "org".into(),
             portal_url: url.into(),
             portal_region: "eu-west-1".into(),
+            session_region: None,
         })
     };
     let rejected = |url: &str| {

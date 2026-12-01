@@ -514,6 +514,7 @@ impl Harness {
                 alias: "my-org".into(),
                 portal_url: "https://my-org.awsapps.com/start".into(),
                 portal_region: "eu-west-1".into(),
+                session_region: None,
             })
             .unwrap()
     }

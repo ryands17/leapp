@@ -649,6 +649,7 @@ fn device_code_dialog(s: &mut Ui) {
         alias: "my-org".into(),
         portal_url: "https://my-org.awsapps.com/start".into(),
         portal_region: "eu-west-1".into(),
+        session_region: None,
     });
     if let Err(e) = created {
         s.show_error(e.to_string());

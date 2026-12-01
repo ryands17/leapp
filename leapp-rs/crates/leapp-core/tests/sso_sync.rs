@@ -509,6 +509,7 @@ async fn sync_all_syncs_only_online_integrations() {
             alias: "other-org".into(),
             portal_url: "https://other-org.awsapps.com/start".into(),
             portal_region: "eu-west-1".into(),
+            session_region: None,
         })
         .unwrap();
     h.fake.set_sso_accounts(accounts(

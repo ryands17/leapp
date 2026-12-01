@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::error::{Error, Field, Result};
 use crate::model::{Integration, IntegrationId, IntegrationUpdate, NewIntegration, SessionStatus};
 use crate::sso::{bump_login_generation, token_key};
-use crate::{Leapp, regions, required, store};
+use crate::{Leapp, check_region, regions, required, store};
 
 impl Leapp {
     /// Adds an integration with no login. The checks are in the order of the form fields: the
@@ -15,6 +15,7 @@ impl Leapp {
         let alias = required(Field::Alias, &req.alias)?;
         let portal_url = check_portal_url(&req.portal_url)?;
         check_portal_region(&req.portal_region)?;
+        let session_region = check_session_region(req.session_region.as_deref())?;
 
         let id = Uuid::new_v4();
         let mut state = self.state.lock().unwrap();
@@ -24,7 +25,7 @@ impl Leapp {
             alias: alias.to_string(),
             portal_url: portal_url.to_string(),
             portal_region: req.portal_region.clone(),
-            session_region: None,
+            session_region,
             access_token_expiration: None,
         });
         store::save(&self.workspace_path, &next)?;
@@ -53,6 +54,7 @@ impl Leapp {
         let alias = required(Field::Alias, &req.alias)?;
         let portal_url = check_portal_url(&req.portal_url)?;
         check_portal_region(&req.portal_region)?;
+        let session_region = check_session_region(req.session_region.as_deref())?;
 
         let _token = self.token_lock.lock().unwrap();
         let portal_changed = {
@@ -77,6 +79,7 @@ impl Leapp {
         integration.alias = alias.to_string();
         integration.portal_url = portal_url.to_string();
         integration.portal_region.clone_from(&req.portal_region);
+        integration.session_region = session_region;
         if portal_changed {
             integration.access_token_expiration = None;
             // Also if the save below fails: the token is gone already.
@@ -224,6 +227,60 @@ impl Leapp {
             None => Ok(()),
         }
     }
+
+    /// Sets `region` as the region of each SSO Role session of the integration `id`, and as
+    /// its `session_region`, in one save (spec F5, F45-D21). Sessions of other integrations and
+    /// chained sessions do not change.
+    ///
+    /// If each session of `id` and the `session_region` have `region` already, it does nothing:
+    /// no stop, no start, no save. Else it uses `change_sessions`: the `Active` sessions stop
+    /// and start again in the new region. The restarts share one login if the token ended.
+    ///
+    /// This function does blocking file and keychain I/O. Call it from a task that may block.
+    ///
+    /// # Errors
+    ///
+    /// - `Error::InvalidInput` (`Field::Region`): `region` is not one of `regions::REGIONS`.
+    /// - `Error::IntegrationNotFound`: there is no integration `id`.
+    /// - `Error::ProfilePending`: a session of `id` is busy. Nothing changes.
+    /// - `Error::IntegrationChanged`: a sync added or removed a session of `id` during the
+    ///   call. Nothing changes.
+    /// - The errors of `change_sessions`.
+    pub async fn set_region_for_all(&self, id: IntegrationId, region: &str) -> Result<()> {
+        check_region(region)?;
+        let mut sessions = {
+            let state = self.state.lock().unwrap();
+            let ws = &state.ws;
+            let integration = ws.integration(id).ok_or(Error::IntegrationNotFound(id))?;
+            let sessions = ws.sessions_of(id);
+            let all_set = integration.session_region.as_deref() == Some(region)
+                && sessions
+                    .iter()
+                    .all(|&s| ws.session(s).is_some_and(|s| s.region == region));
+            if all_set {
+                return Ok(());
+            }
+            sessions
+        };
+        sessions.sort_unstable();
+        self.change_sessions(&sessions, |ws| {
+            let mut now = ws.sessions_of(id);
+            now.sort_unstable();
+            if now != sessions {
+                return Err(Error::IntegrationChanged);
+            }
+            ws.integrations
+                .iter_mut()
+                .find(|i| i.id == id)
+                .ok_or(Error::IntegrationNotFound(id))?
+                .session_region = Some(region.to_string());
+            for s in ws.sessions.iter_mut().filter(|s| sessions.contains(&s.id)) {
+                s.region = region.to_string();
+            }
+            Ok(())
+        })
+        .await
+    }
 }
 
 /// The trimmed portal URL, if it starts with `https://` or `http://` and has a host. It is used
@@ -242,6 +299,19 @@ fn check_portal_url(url: &str) -> Result<&str> {
         });
     }
     Ok(url)
+}
+
+/// The session region to save: `None` if `region` is `None` or empty after trim, else the
+/// trimmed region, which must be one of `regions::REGIONS`.
+fn check_session_region(region: Option<&str>) -> Result<Option<String>> {
+    match region.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(region) if regions::REGIONS.contains(&region) => Ok(Some(region.to_string())),
+        Some(region) => Err(Error::InvalidInput {
+            field: Field::SessionRegion,
+            message: format!("unknown region \"{region}\""),
+        }),
+    }
 }
 
 fn check_portal_region(region: &str) -> Result<()> {

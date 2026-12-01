@@ -29,6 +29,7 @@ fn offline_my_org(h: &mut AppHarness) -> IntegrationId {
             alias: "my-org".into(),
             portal_url: "https://my-org.awsapps.com/start".into(),
             portal_region: "eu-west-1".into(),
+            session_region: None,
         })
         .unwrap();
     h.bridge.send(Msg::Refreshed);
@@ -181,6 +182,35 @@ fn an_edit_error_shows_under_the_field() {
         h.leapp.workspace().integration(id).unwrap().portal_url,
         "https://my-org.awsapps.com/start"
     );
+}
+
+/// The form has no session region field yet (Task 11): an edit keeps the saved value.
+#[test]
+fn an_edit_keeps_the_session_region() {
+    let mut h = AppHarness::new();
+    let id = offline_my_org(&mut h);
+    h.leapp
+        .update_integration(
+            id,
+            leapp_core::IntegrationUpdate {
+                alias: "my-org".into(),
+                portal_url: "https://my-org.awsapps.com/start".into(),
+                portal_region: "eu-west-1".into(),
+                session_region: Some("eu-central-1".into()),
+            },
+        )
+        .unwrap();
+
+    h.tap_integration_menu_item(id, "Edit");
+    clear(&mut h, "fld-alias");
+    h.type_text("work");
+    h.tap("btn-integration-submit");
+    h.settle_with(|h| !h.has("dlg-integration"));
+
+    let ws = h.leapp.workspace();
+    let integration = ws.integration(id).unwrap();
+    assert_eq!(integration.alias, "work");
+    assert_eq!(integration.session_region.as_deref(), Some("eu-central-1"));
 }
 
 #[test]

@@ -143,18 +143,27 @@ fn submit(s: &mut Ui, _tx: &mut Tx) {
     let leapp = s.leapp.clone();
     let task = match f.editing {
         None => s.rt.spawn_blocking(move || {
+            // Task 11 adds the field to the form. Until then a create sets no session region.
             let req = NewIntegration {
                 alias,
                 portal_url,
                 portal_region,
+                session_region: None,
             };
             leapp.create_integration(req).map(drop)
         }),
         Some(id) => s.rt.spawn_blocking(move || {
+            // The form has no session region field yet (Task 11): keep the current value, so
+            // that an edit never clears it.
+            let session_region = leapp
+                .workspace()
+                .integration(id)
+                .and_then(|i| i.session_region.clone());
             let req = IntegrationUpdate {
                 alias,
                 portal_url,
                 portal_region,
+                session_region,
             };
             leapp.update_integration(id, req)
         }),
