@@ -285,6 +285,17 @@ pub struct NewIntegration {
     pub portal_region: String,
 }
 
+/// New values for an AWS SSO integration: the fields of `NewIntegration`. A change of
+/// `portal_url` or `portal_region` ends the login (F45-D4). It holds no secrets.
+#[derive(Clone, Debug)]
+pub struct IntegrationUpdate {
+    pub alias: String,
+    /// Must start with `https://` or `http://` and have a host. It is trimmed.
+    pub portal_url: String,
+    /// One of `regions::REGIONS`.
+    pub portal_region: String,
+}
+
 /// New values for an IAM User session. A key field that is `None` or empty after trim keeps the
 /// old key.
 #[derive(Clone)]

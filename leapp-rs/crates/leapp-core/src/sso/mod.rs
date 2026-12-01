@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 
+use crate::State;
 use crate::model::IntegrationId;
 
 /// An access token is used while more than this is left; else the action logs in first
@@ -63,4 +64,16 @@ pub(crate) fn token_key(id: IntegrationId) -> String {
 /// `now`. If not, an action that needs the token logs in first (F45-D13).
 pub(crate) fn token_is_usable(expiration: Option<Timestamp>, now: Timestamp) -> bool {
     expiration.is_some_and(|e| e.duration_since(now) > SSO_TOKEN_MARGIN)
+}
+
+/// The login generation of the integration (missing = 0).
+pub(crate) fn login_generation(state: &State, id: IntegrationId) -> u64 {
+    state.login_generation.get(&id).copied().unwrap_or(0)
+}
+
+/// Makes each login and sync of the integration that is in flight invalid: such a login keeps no
+/// token and such a sync saves no sessions; each one returns `Error::IntegrationChanged`
+/// (F45-D4).
+pub(crate) fn bump_login_generation(state: &mut State, id: IntegrationId) {
+    *state.login_generation.entry(id).or_insert(0) += 1;
 }

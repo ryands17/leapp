@@ -1,9 +1,10 @@
-//! Create of AWS SSO integrations (spec 11.4, 14.6).
+//! Create, edit, logout and delete of AWS SSO integrations (spec 11.4, 14.6, F4).
 
 use uuid::Uuid;
 
 use crate::error::{Error, Field, Result};
-use crate::model::{Integration, IntegrationId, NewIntegration};
+use crate::model::{Integration, IntegrationId, IntegrationUpdate, NewIntegration, SessionStatus};
+use crate::sso::{bump_login_generation, token_key};
 use crate::{Leapp, regions, required, store};
 
 impl Leapp {
@@ -29,6 +30,191 @@ impl Leapp {
         store::save(&self.workspace_path, &next)?;
         state.ws = next;
         Ok(id)
+    }
+
+    /// Changes the alias, portal URL and portal region of the integration `id`, with the checks
+    /// of `create_integration`.
+    ///
+    /// A change of the portal URL (trimmed) or of the portal region ends the login (F45-D4): it
+    /// deletes the access token, clears `access_token_expiration` and bumps the login
+    /// generation, so that a login or sync in flight keeps nothing and returns
+    /// `Error::IntegrationChanged`. It makes no `Logout` call. Active sessions stay active; their
+    /// next refresh or start logs in again. A change of the alias only keeps the token.
+    ///
+    /// The token delete and the save are one step under `token_lock`. The `state` lock is not
+    /// held during the keychain delete.
+    ///
+    /// # Errors
+    ///
+    /// - `Error::InvalidInput`: a check failed. Nothing changes.
+    /// - `Error::IntegrationNotFound`: there is no integration `id`. Nothing changes.
+    /// - An error of the keychain delete or of the workspace save.
+    pub fn update_integration(&self, id: IntegrationId, req: IntegrationUpdate) -> Result<()> {
+        let alias = required(Field::Alias, &req.alias)?;
+        let portal_url = check_portal_url(&req.portal_url)?;
+        check_portal_region(&req.portal_region)?;
+
+        let _token = self.token_lock.lock().unwrap();
+        let portal_changed = {
+            let state = self.state.lock().unwrap();
+            let old = state
+                .ws
+                .integration(id)
+                .ok_or(Error::IntegrationNotFound(id))?;
+            old.portal_url != portal_url || old.portal_region != req.portal_region
+        };
+        if portal_changed {
+            // No lock but `token_lock` is held here.
+            self.config.secrets.delete(&token_key(id))?;
+        }
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.ws.clone();
+        let integration = next
+            .integrations
+            .iter_mut()
+            .find(|i| i.id == id)
+            .ok_or(Error::IntegrationNotFound(id))?;
+        integration.alias = alias.to_string();
+        integration.portal_url = portal_url.to_string();
+        integration.portal_region.clone_from(&req.portal_region);
+        if portal_changed {
+            integration.access_token_expiration = None;
+            // Also if the save below fails: the token is gone already.
+            bump_login_generation(&mut state, id);
+        }
+        store::save(&self.workspace_path, &next)?;
+        state.ws = next;
+        Ok(())
+    }
+
+    /// Logs out of the integration `id` (spec F4, F45-D3):
+    ///
+    /// 1. Ends the login: a login or sync in flight keeps nothing, the access token is deleted
+    ///    and `access_token_expiration` is cleared.
+    /// 2. If the token was valid, sends `Logout` with it. Each error of this call is ignored:
+    ///    the token is gone locally in all cases. With no valid token, no call.
+    /// 3. Stops each `Active` SSO Role session of the integration.
+    ///
+    /// This function does blocking file and keychain I/O. Call it from a task that may block.
+    ///
+    /// # Errors
+    ///
+    /// - `Error::IntegrationNotFound`: there is no integration `id`.
+    /// - An error of the keychain delete or of the workspace save in step 1.
+    /// - The first error of a stop other than `Error::BackupMissing`, else `BackupMissing` if a
+    ///   backup was missing. The other sessions stopped.
+    pub async fn logout(&self, id: IntegrationId) -> Result<()> {
+        if let Some(token) = self.end_sso_login(id)? {
+            let region = {
+                let state = self.state.lock().unwrap();
+                state.ws.integration(id).map(|i| i.portal_region.clone())
+            };
+            if let Some(region) = region {
+                let _ = self
+                    .portal_client(&region)
+                    .logout()
+                    .access_token(token)
+                    .send()
+                    .await;
+            }
+        }
+
+        let active: Vec<_> = {
+            let state = self.state.lock().unwrap();
+            state
+                .ws
+                .sessions_of(id)
+                .into_iter()
+                .filter(|s| {
+                    state
+                        .ws
+                        .session(*s)
+                        .is_some_and(|s| s.status == SessionStatus::Active)
+                })
+                .collect()
+        };
+        let mut failure = None;
+        let mut backup_missing = None;
+        for session in active {
+            match self.stop(session).await {
+                // The user deleted it meanwhile: it is not active.
+                Ok(()) | Err(Error::NotFound(_)) => {}
+                Err(Error::BackupMissing(p)) => {
+                    backup_missing.get_or_insert(Error::BackupMissing(p));
+                }
+                Err(e) => {
+                    failure.get_or_insert(e);
+                }
+            }
+        }
+        match failure.or(backup_missing) {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    /// Deletes the integration `id` (F45-D19): `logout`, then `delete_session` for each of its
+    /// SSO Role sessions (their chained sessions go too), then the integration.
+    ///
+    /// A busy session (`Error::ProfilePending`) stops the delete with that error: the
+    /// integration stays, the sessions deleted so far stay deleted, and the user can try again.
+    ///
+    /// This function does blocking file and keychain I/O. Call it from a task that may block.
+    ///
+    /// # Errors
+    ///
+    /// - `Error::IntegrationNotFound`: there is no integration `id`.
+    /// - An error of `logout` other than `Error::BackupMissing`, or of a `delete_session`. The
+    ///   integration stays.
+    /// - `Error::IntegrationChanged`: a sync added sessions during the delete. The integration
+    ///   and those sessions stay.
+    /// - An error of the workspace save. The integration stays.
+    /// - `Error::BackupMissing` after the integration is deleted, if a stop missed a backup.
+    pub async fn delete_integration(&self, id: IntegrationId) -> Result<()> {
+        let mut backup_missing = None;
+        match self.logout(id).await {
+            Ok(()) => {}
+            Err(Error::BackupMissing(p)) => backup_missing = Some(Error::BackupMissing(p)),
+            Err(e) => return Err(e),
+        }
+        let sessions = self.state.lock().unwrap().ws.sessions_of(id);
+        for session in sessions {
+            match self.delete_session(session).await {
+                // The user deleted it meanwhile.
+                Ok(()) | Err(Error::NotFound(_)) => {}
+                Err(Error::BackupMissing(p)) => {
+                    backup_missing.get_or_insert(Error::BackupMissing(p));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+
+        {
+            // The same step as `save_sso_token`: a login that saves its token after this sees
+            // that the integration is gone, and a token that it saved before is deleted below.
+            let _token = self.token_lock.lock().unwrap();
+            {
+                let mut state = self.state.lock().unwrap();
+                if state.ws.integration(id).is_none() {
+                    return Err(Error::IntegrationNotFound(id));
+                }
+                if !state.ws.sessions_of(id).is_empty() {
+                    return Err(Error::IntegrationChanged);
+                }
+                let mut next = state.ws.clone();
+                next.integrations.retain(|i| i.id != id);
+                store::save(&self.workspace_path, &next)?;
+                state.ws = next;
+                state.login_generation.remove(&id);
+            }
+            // No lock but `token_lock` is held here.
+            self.config.secrets.delete(&token_key(id))?;
+        }
+        self.logins.lock().unwrap().remove(&id);
+        match backup_missing {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 }
 

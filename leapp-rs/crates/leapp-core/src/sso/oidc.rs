@@ -9,7 +9,7 @@ use aws_sdk_ssooidc::config::timeout::TimeoutConfig;
 use aws_sdk_ssooidc::config::{BehaviorVersion, Region};
 use jiff::{SignedDuration, Timestamp};
 
-use super::{SSO_TIMEOUT, token_is_usable, token_key};
+use super::{SSO_TIMEOUT, bump_login_generation, login_generation, token_is_usable, token_key};
 use crate::config::DeviceCode;
 use crate::error::{Error, Result, aws_message};
 use crate::model::IntegrationId;
@@ -374,6 +374,50 @@ impl Leapp {
         Ok(())
     }
 
+    /// Ends the login of the integration (the local part of a logout, F45-D3): it bumps the login
+    /// generation, so that a login or sync in flight keeps nothing, deletes the access token from
+    /// the secret store and clears `access_token_expiration`.
+    ///
+    /// Returns the deleted token if it was still valid (its expiration is after now), so that the
+    /// caller can send the `Logout` call with it. A token that is expired, missing or that the
+    /// secret store cannot read gives `None`: no call is necessary or possible.
+    ///
+    /// All of this is one step under `token_lock`, which `save_sso_token` also holds: a token
+    /// whose write waits now is deleted after that write, never before it. The `state` lock is
+    /// not held during the keychain calls.
+    pub(crate) fn end_sso_login(&self, id: IntegrationId) -> Result<Option<String>> {
+        let _token = self.token_lock.lock().unwrap();
+        let expiration = {
+            let mut state = self.state.lock().unwrap();
+            let expiration = state
+                .ws
+                .integration(id)
+                .ok_or(Error::IntegrationNotFound(id))?
+                .access_token_expiration;
+            bump_login_generation(&mut state, id);
+            expiration
+        };
+        let key = token_key(id);
+        let valid = expiration.is_some_and(|e| self.config.clock.now() < e);
+        // No lock but `token_lock` is held here. A token that cannot be read is still deleted.
+        let token = if valid {
+            self.config.secrets.get(&key).ok().flatten()
+        } else {
+            None
+        };
+        self.config.secrets.delete(&key)?;
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.ws.clone();
+        let Some(integration) = next.integrations.iter_mut().find(|i| i.id == id) else {
+            return Ok(token);
+        };
+        if integration.access_token_expiration.take().is_some() {
+            store::save(&self.workspace_path, &next)?;
+            state.ws = next;
+        }
+        Ok(token)
+    }
+
     /// An SSO-OIDC client in the portal region, with one try and a timeout (F45-D20).
     fn oidc_client(&self, region: &str) -> aws_sdk_ssooidc::Client {
         let mut config = aws_sdk_ssooidc::Config::builder()
@@ -390,11 +434,6 @@ impl Leapp {
         }
         aws_sdk_ssooidc::Client::from_conf(config.build())
     }
-}
-
-/// The login generation of the integration (missing = 0).
-fn login_generation(state: &State, id: IntegrationId) -> u64 {
-    state.login_generation.get(&id).copied().unwrap_or(0)
 }
 
 /// Whether a login that started at `generation` may still keep its token.

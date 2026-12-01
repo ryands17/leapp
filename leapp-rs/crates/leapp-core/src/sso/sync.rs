@@ -5,7 +5,9 @@ use uuid::Uuid;
 
 use super::portal::{list_accounts, list_roles};
 use super::throttle::Throttle;
-use super::{SSO_MAX_TPS, SSO_THROTTLE_WINDOW, SyncProgress, SyncReport, token_is_usable};
+use super::{
+    SSO_MAX_TPS, SSO_THROTTLE_WINDOW, SyncProgress, SyncReport, login_generation, token_is_usable,
+};
 use crate::error::{Error, Result};
 use crate::model::{
     DEFAULT_PROFILE, IntegrationId, Session, SessionId, SessionKind, SessionStatus, Workspace,
@@ -54,6 +56,8 @@ impl Leapp {
     /// - An error of the login, if there is no valid access token (see `sso_token`).
     /// - An error of `ListAccounts` or `ListAccountRoles` (a throttle error after the last
     ///   retry). The workspace does not change.
+    /// - `Error::IntegrationChanged`: a portal edit or a logout ran after the sync began. The
+    ///   fetched roles can be of the old portal, so the workspace does not change.
     /// - `Error::Closing`, or an error of the workspace save: the workspace does not change.
     /// - The first error of a delete in step 3 other than `ProfilePending` and `NotFound`, else
     ///   `Error::BackupMissing` if a backup was missing. The other deletes ran.
@@ -65,6 +69,9 @@ impl Leapp {
         id: IntegrationId,
         on_progress: &(dyn Fn(SyncProgress) + Send + Sync),
     ) -> Result<SyncReport> {
+        // A portal edit or a logout after this point makes the fetch below stale: the save
+        // then changes nothing (F45-D4).
+        let generation = login_generation(&self.state.lock().unwrap(), id);
         let token = self.sso_token(id).await?;
         let region = {
             let state = self.state.lock().unwrap();
@@ -103,6 +110,9 @@ impl Leapp {
             }
             if state.ws.integration(id).is_none() {
                 return Err(Error::IntegrationNotFound(id));
+            }
+            if login_generation(&state, id) != generation {
+                return Err(Error::IntegrationChanged);
             }
             let mut next = state.ws.clone();
             let diff = apply(&mut next, id, candidates);

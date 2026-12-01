@@ -27,9 +27,9 @@ pub use config::{
 };
 pub use error::{Error, Field, Result};
 pub use model::{
-    IamRoleChainedUpdate, IamUserUpdate, Integration, IntegrationId, ManagedProfile, NamedProfile,
-    NewIamRoleChained, NewIamUser, NewIntegration, Session, SessionId, SessionKind, SessionStatus,
-    Settings, Workspace,
+    IamRoleChainedUpdate, IamUserUpdate, Integration, IntegrationId, IntegrationUpdate,
+    ManagedProfile, NamedProfile, NewIamRoleChained, NewIamUser, NewIntegration, Session,
+    SessionId, SessionKind, SessionStatus, Settings, Workspace,
 };
 pub use refresh::{REFRESH_TICK, RefreshFailure, RefreshReport, SESSION_DURATION};
 pub use secrets::{KeychainStore, MemoryStore, SecretStore};
