@@ -3,6 +3,7 @@
 mod oidc;
 mod portal;
 mod sync;
+mod throttle;
 
 pub(crate) use oidc::LoginSlot;
 pub(crate) use portal::{RoleKeys, role_credentials};
@@ -20,6 +21,16 @@ pub const SSO_TOKEN_MARGIN: SignedDuration = SignedDuration::from_secs(60);
 pub const SSO_PAGE_SIZE: i32 = 30;
 /// At most this number of `ListAccountRoles` calls start in one throttle window (F45-D2).
 pub const SSO_MAX_TPS: usize = 5;
+/// The throttle window of `ListAccountRoles` (F45-D2). The 0.1 s margin keeps 6 calls out of any
+/// 1 s window at the server, where the arrival times jitter.
+pub const SSO_THROTTLE_WINDOW: Duration = Duration::from_millis(1100);
+/// The waits before the retries of a `ListAccountRoles` call that AWS throttled (F45-D2). The
+/// throttle error after the last wait fails the sync.
+pub const SSO_RETRY_BACKOFF: [Duration; 3] = [
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+    Duration::from_millis(800),
+];
 
 /// The operation timeout of each SSO and SSO-OIDC call (F45-D20).
 const SSO_TIMEOUT: Duration = Duration::from_secs(10);

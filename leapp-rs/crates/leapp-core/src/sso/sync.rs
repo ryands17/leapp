@@ -1,13 +1,14 @@
-//! The sync of an integration (spec 11.4 step 5): one SSO Role session for each role of each
-//! account of the portal.
+//! The sync of an integration (spec 11.4 step 5, design 4.1): one SSO Role session for each role
+//! of each account of the portal.
 
 use uuid::Uuid;
 
 use super::portal::{list_accounts, list_roles};
-use super::{SyncProgress, SyncReport};
+use super::throttle::Throttle;
+use super::{SSO_MAX_TPS, SSO_THROTTLE_WINDOW, SyncProgress, SyncReport};
 use crate::error::{Error, Result};
 use crate::model::{
-    DEFAULT_PROFILE, IntegrationId, Session, SessionKind, SessionStatus, Workspace,
+    DEFAULT_PROFILE, IntegrationId, Session, SessionId, SessionKind, SessionStatus, Workspace,
 };
 use crate::{Leapp, profile_id_for, store};
 
@@ -19,11 +20,33 @@ struct Candidate {
     role_name: String,
 }
 
+/// What the critical section of a sync did.
+struct Diff {
+    added: usize,
+    /// The sessions of the integration whose role the portal does not give now.
+    gone: Vec<SessionId>,
+}
+
 impl Leapp {
     /// Syncs the sessions of the integration `id` with its portal. It logs in first if there is
-    /// no valid access token. It lists all accounts and their roles, then adds a session for each
-    /// role that has none: name = account name, region = the default region, named profile
-    /// `default`. `on_progress` gets the number of accounts done after each account.
+    /// no valid access token. The match key of a session is (`integration_id`, `account_id`,
+    /// `role_name`).
+    ///
+    /// 1. Gets all accounts and their roles. The `ListAccountRoles` calls pass a throttle and
+    ///    are retried when AWS throttles them (F45-D2). `on_progress` gets the number of
+    ///    accounts done after each account. An error here changes nothing and is returned.
+    /// 2. In one workspace save: a session with a match gets the account name and email in
+    ///    place (its id, region, profile, status and chained sessions stay). A role with no
+    ///    session gets a new `Inactive` session: name = account name, region = the default
+    ///    region, named profile `default`.
+    /// 3. Deletes each session of the integration whose role is gone with `delete_session` (an
+    ///    `Active` one stops; its chained sessions go too). A session that is busy
+    ///    (`Error::ProfilePending`) stays and counts in `SyncReport::kept_back`; the next sync
+    ///    removes it (F45-D5). A missing backup counts as removed, and the sync returns
+    ///    `Error::BackupMissing` at the end (F1-R8). Another error is returned after the other
+    ///    deletes ran.
+    ///
+    /// This function does blocking file and keychain I/O. Call it from a task that may block.
     pub async fn sync_integration(
         &self,
         id: IntegrationId,
@@ -40,11 +63,12 @@ impl Leapp {
                 .clone()
         };
         let client = self.portal_client(&region);
+        let throttle = Throttle::new(SSO_MAX_TPS, SSO_THROTTLE_WINDOW);
         let accounts = list_accounts(&client, &token).await?;
         let total = accounts.len();
         let mut candidates = Vec::new();
         for (i, account) in accounts.into_iter().enumerate() {
-            for role_name in list_roles(&client, &token, &account.id).await? {
+            for role_name in list_roles(&client, &token, &account.id, &throttle).await? {
                 candidates.push(Candidate {
                     account_id: account.id.clone(),
                     account_name: account.name.clone(),
@@ -59,37 +83,106 @@ impl Leapp {
             });
         }
 
-        let mut state = self.state.lock().unwrap();
-        if state.closing {
-            return Err(Error::Closing);
-        }
-        if state.ws.integration(id).is_none() {
-            return Err(Error::IntegrationNotFound(id));
-        }
-        let mut next = state.ws.clone();
-        let added = add_new(&mut next, id, candidates);
-        if added > 0 {
-            store::save(&self.workspace_path, &next)?;
-            state.ws = next;
-        }
-        Ok(SyncReport {
-            added,
+        let diff = {
+            let mut state = self.state.lock().unwrap();
+            if state.closing {
+                return Err(Error::Closing);
+            }
+            if state.ws.integration(id).is_none() {
+                return Err(Error::IntegrationNotFound(id));
+            }
+            let mut next = state.ws.clone();
+            let diff = apply(&mut next, id, candidates);
+            if next != state.ws {
+                store::save(&self.workspace_path, &next)?;
+                state.ws = next;
+            }
+            diff
+        };
+
+        let mut report = SyncReport {
+            added: diff.added,
             removed: 0,
             kept_back: 0,
-        })
+        };
+        let mut failure = None;
+        let mut backup_missing = None;
+        for session in diff.gone {
+            match self.delete_session(session).await {
+                Ok(()) => report.removed += 1,
+                Err(Error::BackupMissing(p)) => {
+                    report.removed += 1;
+                    backup_missing.get_or_insert(Error::BackupMissing(p));
+                }
+                Err(Error::ProfilePending(_)) => report.kept_back += 1,
+                // The user deleted it meanwhile: it is gone, as the sync wants.
+                Err(Error::NotFound(_)) => {}
+                Err(e) => {
+                    failure.get_or_insert(e);
+                }
+            }
+        }
+        match failure.or(backup_missing) {
+            Some(e) => Err(e),
+            None => Ok(report),
+        }
+    }
+
+    /// Syncs each integration that is online now, one after another, in workspace order
+    /// (F45-D14). An offline integration is skipped: this never starts a login.
+    ///
+    /// This function does blocking file and keychain I/O. Call it from a task that may block.
+    pub async fn sync_all(
+        &self,
+        on_progress: &(dyn Fn(SyncProgress) + Send + Sync),
+    ) -> Vec<(IntegrationId, Result<SyncReport>)> {
+        let online: Vec<IntegrationId> = {
+            let now = self.config.clock.now();
+            let state = self.state.lock().unwrap();
+            state
+                .ws
+                .integrations
+                .iter()
+                .filter(|i| i.is_online(now))
+                .map(|i| i.id)
+                .collect()
+        };
+        let mut results = Vec::with_capacity(online.len());
+        for id in online {
+            results.push((id, self.sync_integration(id, on_progress).await));
+        }
+        results
     }
 }
 
-/// Adds a session for each candidate that has no session of `id` with its account and role.
-/// Returns the number of new sessions.
-fn add_new(ws: &mut Workspace, id: IntegrationId, candidates: Vec<Candidate>) -> usize {
+/// Step 2 of a sync on `ws`: updates the sessions of `id` with a match in place and adds a
+/// session for each candidate with no match. Returns the number of new sessions and the sessions
+/// of `id` with no candidate.
+fn apply(ws: &mut Workspace, id: IntegrationId, candidates: Vec<Candidate>) -> Diff {
+    let mut matched = vec![false; ws.sessions.len()];
     let mut added = 0;
     for c in candidates {
-        let exists = ws.sessions.iter().any(|s| {
-            matches!(&s.kind, SessionKind::SsoRole { integration_id, account_id, role_name, .. }
-                if *integration_id == id && *account_id == c.account_id && *role_name == c.role_name)
-        });
-        if exists {
+        let mut found = false;
+        for (i, s) in ws.sessions.iter_mut().enumerate() {
+            let Session { name, kind, .. } = s;
+            if let SessionKind::SsoRole {
+                integration_id,
+                account_id,
+                role_name,
+                email,
+                ..
+            } = kind
+                && *integration_id == id
+                && *account_id == c.account_id
+                && *role_name == c.role_name
+            {
+                name.clone_from(&c.account_name);
+                email.clone_from(&c.email);
+                matched[i] = true;
+                found = true;
+            }
+        }
+        if found {
             continue;
         }
         let profile_id = profile_id_for(ws, DEFAULT_PROFILE);
@@ -110,7 +203,18 @@ fn add_new(ws: &mut Workspace, id: IntegrationId, candidates: Vec<Candidate>) ->
                 email: c.email,
             },
         });
+        matched.push(true);
         added += 1;
     }
-    added
+    let gone = ws
+        .sessions
+        .iter()
+        .zip(&matched)
+        .filter(|(s, m)| {
+            !**m && matches!(&s.kind, SessionKind::SsoRole { integration_id, .. }
+                    if *integration_id == id)
+        })
+        .map(|(s, _)| s.id)
+        .collect();
+    Diff { added, gone }
 }

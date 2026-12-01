@@ -4,9 +4,11 @@
 use aws_sdk_sso::config::retry::RetryConfig;
 use aws_sdk_sso::config::timeout::TimeoutConfig;
 use aws_sdk_sso::config::{BehaviorVersion, Region};
+use aws_sdk_sso::operation::list_account_roles::ListAccountRolesError;
 use jiff::Timestamp;
 
-use super::{SSO_PAGE_SIZE, SSO_TIMEOUT};
+use super::throttle::Throttle;
+use super::{SSO_PAGE_SIZE, SSO_RETRY_BACKOFF, SSO_TIMEOUT};
 use crate::Leapp;
 use crate::error::{Error, Result, aws_message};
 
@@ -75,24 +77,43 @@ pub(crate) async fn list_accounts(
     }
 }
 
-/// The names of all roles of `account_id`, page by page (`SSO_PAGE_SIZE`).
+/// The names of all roles of `account_id`, page by page (`SSO_PAGE_SIZE`). Each call, each page
+/// and each retry, first passes `throttle`. A `TooManyRequestsException` is retried after each
+/// wait of `SSO_RETRY_BACKOFF`; the throttle error after the last wait is returned. Other errors
+/// are not retried (F45-D2).
 pub(crate) async fn list_roles(
     client: &aws_sdk_sso::Client,
     token: &str,
     account_id: &str,
+    throttle: &Throttle,
 ) -> Result<Vec<String>> {
     let mut roles = Vec::new();
     let mut next_token = None;
     loop {
-        let page = client
-            .list_account_roles()
-            .access_token(token)
-            .account_id(account_id)
-            .max_results(SSO_PAGE_SIZE)
-            .set_next_token(next_token)
-            .send()
-            .await
-            .map_err(|e| Error::Aws(aws_message(&e)))?;
+        let mut backoff = SSO_RETRY_BACKOFF.iter();
+        let page = loop {
+            throttle.acquire().await;
+            let sent = client
+                .list_account_roles()
+                .access_token(token)
+                .account_id(account_id)
+                .max_results(SSO_PAGE_SIZE)
+                .set_next_token(next_token.clone())
+                .send()
+                .await;
+            match sent {
+                Ok(page) => break page,
+                Err(e) => {
+                    let throttled = e
+                        .as_service_error()
+                        .is_some_and(ListAccountRolesError::is_too_many_requests_exception);
+                    match backoff.next() {
+                        Some(&wait) if throttled => tokio::time::sleep(wait).await,
+                        _ => return Err(Error::Aws(aws_message(&e))),
+                    }
+                }
+            }
+        };
         roles.extend(
             page.role_list()
                 .iter()
