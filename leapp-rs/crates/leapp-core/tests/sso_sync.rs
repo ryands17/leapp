@@ -574,6 +574,7 @@ async fn new_sessions_get_the_default_region_and_profile() {
     h.leapp
         .update_settings(Settings {
             default_region: "eu-west-1".into(),
+            ..Settings::default()
         })
         .unwrap();
     let id = h.my_org();

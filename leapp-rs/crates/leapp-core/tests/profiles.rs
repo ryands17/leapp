@@ -281,6 +281,7 @@ async fn the_default_region_setting_is_saved() {
     h.leapp
         .update_settings(Settings {
             default_region: "eu-west-1".into(),
+            ..Settings::default()
         })
         .unwrap();
     let h = h.reopen();
@@ -288,6 +289,7 @@ async fn the_default_region_setting_is_saved() {
 
     let (field, _) = invalid(h.leapp.update_settings(Settings {
         default_region: "xx-nowhere-1".into(),
+        ..Settings::default()
     }));
     assert_eq!(field, Field::Region);
     assert_eq!(h.leapp.workspace().settings.default_region, "eu-west-1");

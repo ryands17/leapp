@@ -102,7 +102,8 @@ impl FieldErrors {
             | Field::PortalUrl
             | Field::PortalRegion
             | Field::SessionRegion
-            | Field::SegmentName => &mut self.form,
+            | Field::SegmentName
+            | Field::VisibleColumns => &mut self.form,
         }
     }
 }

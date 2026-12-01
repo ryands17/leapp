@@ -72,12 +72,38 @@ impl Integration {
 pub struct Settings {
     /// The region that the create forms show first.
     pub default_region: String,
+    /// The table columns that show, in the fixed order of [`Column`]. Always has
+    /// [`Column::Session`] (`Leapp::update_settings` refuses a list without it).
+    pub visible_columns: Vec<Column>,
+}
+
+/// A column of the session table.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Column {
+    Session,
+    Role,
+    Provider,
+    NamedProfile,
+    Region,
+}
+
+impl Column {
+    /// Every column, in the order the table shows them.
+    pub const ALL: [Column; 5] = [
+        Column::Session,
+        Column::Role,
+        Column::Provider,
+        Column::NamedProfile,
+        Column::Region,
+    ];
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             default_region: crate::regions::DEFAULT_REGION.to_string(),
+            visible_columns: Column::ALL.to_vec(),
         }
     }
 }

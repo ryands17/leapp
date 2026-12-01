@@ -224,6 +224,7 @@ async fn without_session_region_new_sessions_get_the_default_region() {
     h.leapp
         .update_settings(Settings {
             default_region: "ap-south-1".into(),
+            ..Settings::default()
         })
         .unwrap();
     h.fake.set_sso_accounts(accounts(&["Admin", "Deploy"]));

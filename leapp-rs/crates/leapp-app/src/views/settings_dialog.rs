@@ -130,6 +130,7 @@ fn save_region(s: &mut Ui) {
     }
     let settings = Settings {
         default_region: region,
+        ..s.ws.settings.clone()
     };
     if let Err(e) = s.leapp.update_settings(settings) {
         s.show_error(e.to_string());

@@ -50,9 +50,11 @@ fn checked(h: &AppHarness, key: &str) -> bool {
         .is_some_and(|s| s.iter().any(|v| v == "checked"))
 }
 
-/// The keys of the check boxes of the open menu.
+/// The keys of the filter check boxes of the open menu (not the column boxes).
 fn boxes(h: &AppHarness) -> Vec<String> {
-    h.keys_with_prefix("chk-")
+    let mut keys = h.keys_with_prefix("chk-");
+    keys.retain(|k| !k.starts_with("chk-column-"));
+    keys
 }
 
 #[test]

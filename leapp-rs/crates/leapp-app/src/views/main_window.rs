@@ -1,7 +1,7 @@
 //! The main window: a sidebar on the left; a toolbar and the session table on the right
 //! (spec 14.1).
 
-use leapp_core::{Session, SessionFilter, SessionKind, SessionStatus, Workspace};
+use leapp_core::{Column, Session, SessionFilter, SessionKind, SessionStatus, Workspace};
 use rune::{Color, El, Icon, ScrollSpec, col, el, hairline, icon, oklch, row, text};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Spinner, TextInput};
 
@@ -212,20 +212,20 @@ fn filter_empty(k: &Kit) -> El {
 
 fn table(s: &Ui, shown: &[&Session], k: &Kit, layer: &mut Vec<El>) -> El {
     let ws = &s.ws;
-    let header = row()
-        .w_full()
-        .h(44.0)
-        .px(TABLE_PADDING_X)
-        .center_y()
-        .child(
-            header_cell("hdr-session", "Session", k)
+    let columns = &ws.settings.visible_columns;
+    let mut header = row().w_full().h(44.0).px(TABLE_PADDING_X).center_y();
+    for column in Column::ALL.into_iter().filter(|c| columns.contains(c)) {
+        header = header.child(match column {
+            Column::Session => header_cell("hdr-session", "Session", k)
                 .grow(1.0)
                 .min_w(SESSION_MIN_WIDTH),
-        )
-        .child(header_cell("hdr-role", "Role", k).w(ROLE_WIDTH))
-        .child(header_cell("hdr-provider", "Provider", k).w(PROVIDER_WIDTH))
-        .child(header_cell("hdr-profile", "Named Profile", k).w(PROFILE_WIDTH))
-        .child(header_cell("hdr-region", "Region", k).w(REGION_WIDTH))
+            Column::Role => header_cell("hdr-role", "Role", k).w(ROLE_WIDTH),
+            Column::Provider => header_cell("hdr-provider", "Provider", k).w(PROVIDER_WIDTH),
+            Column::NamedProfile => header_cell("hdr-profile", "Named Profile", k).w(PROFILE_WIDTH),
+            Column::Region => header_cell("hdr-region", "Region", k).w(REGION_WIDTH),
+        });
+    }
+    let header = header
         .child(el().w(MENU_BUTTON_WIDTH))
         .child(el().w(STATUS_WIDTH));
     let mut rows = col().w_full();
@@ -287,7 +287,7 @@ fn session_row(ws: &Workspace, s: &Session, menu: El, k: &Kit) -> El {
         k.radius.sm,
         k,
     );
-    row()
+    let mut line = row()
         .key(format!("row-{id}"))
         .role("row")
         .on_double_press(move |s: &mut Ui| s.toggle(id))
@@ -296,35 +296,36 @@ fn session_row(ws: &Workspace, s: &Session, menu: El, k: &Kit) -> El {
         .h(ROW_HEIGHT)
         .px(TABLE_PADDING_X)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)
-        .child(
-            row()
+        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted);
+    let columns = &ws.settings.visible_columns;
+    for column in Column::ALL.into_iter().filter(|c| columns.contains(c)) {
+        line = line.child(match column {
+            Column::Session => row()
                 .grow(1.0)
                 .min_w(SESSION_MIN_WIDTH)
                 .center_y()
                 .gap(6.0)
-                .child(name)
-                .children(pin),
-        )
-        .child(row().w(ROLE_WIDTH).children(s.role_name().map(|role| {
-            text(role.to_string())
-                .key(format!("cell-role-{id}"))
-                .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .truncate()
-        })))
-        .child(row().w(PROVIDER_WIDTH).child(provider))
-        .child(
-            row().w(PROFILE_WIDTH).child(
+                .child(name.clone())
+                .children(pin.clone()),
+            Column::Role => row().w(ROLE_WIDTH).children(s.role_name().map(|role| {
+                text(role.to_string())
+                    .key(format!("cell-role-{id}"))
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted)
+                    .truncate()
+            })),
+            Column::Provider => row().w(PROVIDER_WIDTH).child(provider.clone()),
+            Column::NamedProfile => row().w(PROFILE_WIDTH).child(
                 text(profile.to_string())
                     .key(format!("cell-profile-{id}"))
                     .font(k.ty.ui)
                     .color(k.c.text_muted)
                     .truncate(),
             ),
-        )
-        .child(row().w(REGION_WIDTH).child(region))
-        .child(row().w(MENU_BUTTON_WIDTH).center().child(menu))
+            Column::Region => row().w(REGION_WIDTH).child(region.clone()),
+        });
+    }
+    line.child(row().w(MENU_BUTTON_WIDTH).center().child(menu))
         .child(
             row()
                 .w(STATUS_WIDTH)

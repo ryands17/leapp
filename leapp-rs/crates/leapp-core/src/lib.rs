@@ -31,7 +31,7 @@ pub use config::{
 pub use error::{Error, Field, Result};
 pub use filter::{Nav, Provider, SessionFilter};
 pub use model::{
-    IamRoleChainedUpdate, IamUserUpdate, Integration, IntegrationId, IntegrationUpdate,
+    Column, IamRoleChainedUpdate, IamUserUpdate, Integration, IntegrationId, IntegrationUpdate,
     ManagedProfile, NamedProfile, NewIamRoleChained, NewIamUser, NewIntegration, Segment, Session,
     SessionId, SessionKind, SessionStatus, Settings, Workspace,
 };
@@ -123,6 +123,12 @@ impl Leapp {
     /// Saves the settings. The default region must be one of `regions::REGIONS`.
     pub fn update_settings(&self, settings: Settings) -> Result<()> {
         check_region(&settings.default_region)?;
+        if !settings.visible_columns.contains(&Column::Session) {
+            return Err(Error::InvalidInput {
+                field: Field::VisibleColumns,
+                message: "the Session column cannot be hidden".to_string(),
+            });
+        }
         let mut state = self.state.lock().unwrap();
         let mut next = state.ws.clone();
         next.settings = settings;

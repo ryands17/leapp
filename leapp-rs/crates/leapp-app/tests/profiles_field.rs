@@ -117,6 +117,7 @@ fn the_form_preselects_the_default_region() {
     let (mut h, ()) = AppHarness::with_setup(|l| {
         l.update_settings(Settings {
             default_region: "eu-west-1".to_string(),
+            ..Settings::default()
         })
         .unwrap()
     });

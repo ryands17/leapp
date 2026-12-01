@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use leapp_core::{IntegrationId, Provider, SessionFilter, Workspace};
+use leapp_core::{Column, IntegrationId, Provider, SessionFilter, Settings, Workspace};
 use rune::{El, col, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, Kit, Placement, Popover, popover};
 use uuid::Uuid;
@@ -126,6 +126,56 @@ fn section(k: &Kit, title: &str, boxes: Vec<El>) -> El {
         .children(boxes)
 }
 
+/// The title of a column in the menu: the header title.
+fn column_label(c: Column) -> &'static str {
+    match c {
+        Column::Session => "Session",
+        Column::Role => "Role",
+        Column::Provider => "Provider",
+        Column::NamedProfile => "Named Profile",
+        Column::Region => "Region",
+    }
+}
+
+/// The key suffix of a column: its `serde` name.
+fn column_tag(c: Column) -> &'static str {
+    match c {
+        Column::Session => "session",
+        Column::Role => "role",
+        Column::Provider => "provider",
+        Column::NamedProfile => "named_profile",
+        Column::Region => "region",
+    }
+}
+
+/// Shows or hides `column`, off the render thread. Only `visible_columns` changes: the new
+/// settings are the saved ones of core. An error shows in the toast and the columns stay as the
+/// workspace says.
+fn toggle_column(s: &mut Ui, column: Column) {
+    let leapp = s.leapp.clone();
+    s.run(async move {
+        let mut settings: Settings = leapp.workspace().settings;
+        toggle(&mut settings.visible_columns, column);
+        leapp.update_settings(settings)
+    });
+}
+
+/// A check box for each column but Session.
+fn columns_section(s: &Ui, k: &Kit) -> El {
+    let boxes = Column::ALL
+        .into_iter()
+        .filter(|c| *c != Column::Session)
+        .map(|c| {
+            Checkbox::new(s.ws.settings.visible_columns.contains(&c))
+                .label(column_label(c).to_string())
+                .on_toggle(move |s: &mut Ui| toggle_column(s, c))
+                .build(k)
+                .key(format!("chk-column-{}", column_tag(c)))
+        })
+        .collect();
+    section(k, "Columns", boxes)
+}
+
 /// The button `btn-filter` of the toolbar. If the menu is open, the menu (keyed `menu-filter`)
 /// goes to `layer`.
 pub(crate) fn build(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -234,6 +284,7 @@ fn body(s: &Ui, k: &Kit) -> El {
                 .collect(),
         ));
     }
+    sections.push(columns_section(s, k));
     sections.push(
         Button::new("Save segment\u{2026}")
             .variant(ButtonVariant::Ghost)

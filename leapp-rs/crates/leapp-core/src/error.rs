@@ -21,6 +21,7 @@ pub enum Field {
     PortalRegion,
     SessionRegion,
     SegmentName,
+    VisibleColumns,
 }
 
 impl fmt::Display for Field {
@@ -41,6 +42,7 @@ impl fmt::Display for Field {
             Field::PortalRegion => "portal_region",
             Field::SessionRegion => "session_region",
             Field::SegmentName => "segment_name",
+            Field::VisibleColumns => "visible_columns",
         })
     }
 }

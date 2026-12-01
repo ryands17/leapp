@@ -1,6 +1,7 @@
 mod common;
 
 use common::Harness;
+use leapp_core::{Column, Error, Field};
 
 /// A `workspace.json` as the F0 build wrote it: RFC 3339 UTC with `Z` and only the fractional
 /// digits the value needs (nine in `start_time`, one in `session_token_expiration`).
@@ -170,4 +171,56 @@ async fn a_workspace_from_f5_loads_with_no_pins_and_no_segments() {
     let saved: serde_json::Value = serde_json::from_str(&h.workspace_text()).unwrap();
     assert_eq!(saved["pinned"], serde_json::json!([]));
     assert_eq!(saved["segments"], serde_json::json!([]));
+}
+
+/// An F5 file has no `visible_columns`: every column shows.
+#[tokio::test]
+async fn a_workspace_from_f5_shows_all_columns() {
+    let h = Harness::new().await;
+    let path = h.workspace_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, F3_WORKSPACE).unwrap();
+
+    let h = h.reopen();
+    let ws = h.leapp.workspace();
+    assert_eq!(
+        ws.settings.visible_columns,
+        vec![
+            Column::Session,
+            Column::Role,
+            Column::Provider,
+            Column::NamedProfile,
+            Column::Region
+        ]
+    );
+    assert_eq!(ws.settings.default_region, "eu-west-1");
+
+    h.leapp.create_profile("saved").unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&h.workspace_text()).unwrap();
+    assert_eq!(
+        saved["settings"]["visible_columns"],
+        serde_json::json!(["session", "role", "provider", "named_profile", "region"])
+    );
+}
+
+#[tokio::test]
+async fn settings_without_the_session_column_are_refused() {
+    let h = Harness::new().await;
+    let before = h.leapp.workspace();
+    let mut settings = before.settings.clone();
+    settings.visible_columns = vec![Column::Role, Column::Region];
+    match h.leapp.update_settings(settings) {
+        Err(Error::InvalidInput { field, .. }) => assert_eq!(field, Field::VisibleColumns),
+        other => panic!("expected InvalidInput, got {other:?}"),
+    }
+    assert_eq!(h.leapp.workspace().settings, before.settings);
+
+    let mut ok = before.settings.clone();
+    ok.visible_columns = vec![Column::Session, Column::Region];
+    h.leapp.update_settings(ok).unwrap();
+    let h = h.reopen();
+    assert_eq!(
+        h.leapp.workspace().settings.visible_columns,
+        vec![Column::Session, Column::Region]
+    );
 }
