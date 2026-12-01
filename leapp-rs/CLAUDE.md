@@ -93,7 +93,8 @@ Run all commands in `leapp-rs/`.
   `btn-chained-submit`, `btn-chained-cancel`.
 - F4 and F5 keys. Sidebar: `sidebar`, `nav-all-sessions`, `nav-integrations` (the
   `Integrations` header), `btn-add-integration` (its ⊕), `nav-integration-<id>` (the alias; a tap
-  shows only the sessions of that integration), `dot-integration-<id>` (its label is `offline` or
+  shows only the SSO sessions of that integration and the chained sessions below them, at each
+  depth), `dot-integration-<id>` (its label is `offline` or
   `online, expires in N hours`), `integration-menu-<id>` (the `⋯` button). The integration menu
   is the `Menu` `imenu-<id>` (frame `imenu-<id>-menu`, items `imenu-<id>-item<i>`); its items by
   label, in this order: `Log in and sync` (offline) or `Sync` (online), `Log out`,

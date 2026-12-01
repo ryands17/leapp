@@ -154,6 +154,8 @@ the repo root): `packages/core/src/services/aws-sso-oidc.service.ts`,
     (`SSO_TOKEN_MARGIN`); else the action logs in first.
   - **F45-D14 Sync all.** The toolbar [⟳] syncs the online integrations one after another. An
     offline integration is skipped (no login from the toolbar). Each failure is one toast message.
+    An integration that shows as online but whose token the server refuses (401) logs in one
+    more time (final review fix, ruling FW-R1). Offline integrations are still skipped.
   - **F45-D15 Progress.** No `Event` channel (core has none). `sync_integration` and `sync_all`
     take `on_progress: &(dyn Fn(SyncProgress) + Send + Sync)`; the app sends
     `Msg::SyncProgress` from it.
@@ -737,6 +739,8 @@ feedback before Task 4. After Task 12, the owner's manual check with the real wo
 - Filter: `Ui.filter: Option<IntegrationId>`; a tap on `nav-integration-<id>` shows only its SSO
   sessions; `nav-all-sessions` clears it; the selected item has the `layer_02` fill. A deleted
   integration clears the filter.
+  The filter also shows the chained sessions below the SSO sessions of the integration, at each
+  depth (owner decision 2026-12-01).
 - SSO row menu: `Start session`/`Stop session`, `Change region…`, `Change named profile…`,
   `Copy account number`, `Copy role ARN` (F45-D16), `Delete session` (no `Edit session`).
 

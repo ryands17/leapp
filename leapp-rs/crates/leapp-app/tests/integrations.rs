@@ -391,6 +391,61 @@ fn a_click_on_an_integration_filters_the_table() {
     assert!(h.has(&format!("row-{user}")));
 }
 
+/// A chained session with the name `name` below `parent`.
+fn chained(name: &str, parent: leapp_core::SessionId) -> NewIamRoleChained {
+    NewIamRoleChained {
+        name: name.into(),
+        parent_session_id: parent,
+        role_arn: format!("arn:aws:iam::111111111111:role/{name}"),
+        role_session_name: None,
+        external_id: None,
+        profile_name: name.into(),
+        region: "eu-west-1".into(),
+    }
+}
+
+/// The filter of an integration also shows the chained sessions below its SSO sessions, at
+/// each depth (owner decision 2026-12-01). The chain below an IAM User stays hidden.
+#[test]
+fn the_integration_filter_shows_the_chained_sessions_below_its_sso_sessions() {
+    let (mut h, user) =
+        AppHarness::with_setup(|l| l.create_iam_user(iam_user("dev", "default")).unwrap());
+    let a = synced_my_org(&mut h);
+    let b = synced_integration(&mut h, "other-org");
+    let parent = h.rt.state.workspace().sessions_of(a)[0];
+    let child = h
+        .leapp
+        .create_iam_role_chained(chained("child", parent))
+        .unwrap();
+    let grand_child = h
+        .leapp
+        .create_iam_role_chained(chained("grand-child", child))
+        .unwrap();
+    let user_child = h
+        .leapp
+        .create_iam_role_chained(chained("user-child", user))
+        .unwrap();
+    h.bridge.send(Msg::Refreshed);
+    h.settle_with(|h| h.row_keys().len() == 12);
+
+    h.tap(&nav(a));
+    let mut expected = h.rt.state.workspace().sessions_of(a);
+    expected.extend([child, grand_child]);
+    assert_eq!(sorted(h.row_keys()), rows_of(expected));
+
+    h.tap(&nav(b));
+    assert_eq!(
+        sorted(h.row_keys()),
+        rows_of(h.rt.state.workspace().sessions_of(b))
+    );
+
+    h.tap("nav-all-sessions");
+    assert_eq!(h.row_keys().len(), 12);
+    for id in [user, child, grand_child, user_child] {
+        assert!(h.has(&format!("row-{id}")));
+    }
+}
+
 #[test]
 fn a_delete_of_the_filtered_integration_clears_the_filter() {
     let (mut h, user) =

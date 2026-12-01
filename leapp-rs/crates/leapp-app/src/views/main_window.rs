@@ -1,7 +1,9 @@
 //! The main window: a sidebar on the left; a toolbar and the session table on the right
 //! (spec 14.1).
 
-use leapp_core::{IntegrationId, Session, SessionKind, SessionStatus, Workspace};
+use std::collections::HashSet;
+
+use leapp_core::{IntegrationId, Session, SessionId, SessionKind, SessionStatus, Workspace};
 use rune::{Color, El, Icon, ScrollSpec, col, el, hairline, oklch, row, text};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Spinner};
 
@@ -149,16 +151,18 @@ fn empty_state(k: &Kit) -> El {
 }
 
 /// The sessions that the filter lets through (all, or the SSO Role sessions of one
-/// integration): active sessions first, then the others. Each group in name order.
+/// integration and the chained sessions below them at each depth): active sessions first,
+/// then the others. Each group in name order.
 fn sorted(ws: &Workspace, filter: Option<IntegrationId>) -> Vec<&Session> {
+    let shown: Option<HashSet<SessionId>> = filter.map(|id| {
+        let roots = ws.sessions_of(id);
+        let below = roots.iter().flat_map(|root| ws.descendants(*root));
+        roots.iter().copied().chain(below).collect()
+    });
     let mut sessions: Vec<&Session> = ws
         .sessions
         .iter()
-        .filter(|s| match (filter, &s.kind) {
-            (None, _) => true,
-            (Some(id), SessionKind::SsoRole { integration_id, .. }) => *integration_id == id,
-            (Some(_), SessionKind::IamUser { .. } | SessionKind::IamRoleChained { .. }) => false,
-        })
+        .filter(|s| shown.as_ref().is_none_or(|ids| ids.contains(&s.id)))
         .collect();
     sessions.sort_by(|a, b| {
         let not_active = |s: &Session| s.status != SessionStatus::Active;
