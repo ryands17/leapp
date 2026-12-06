@@ -13,6 +13,10 @@ tokio.workspace = true
 tempfile.workspace = true
 uuid.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+png.workspace = true
+tray-icon.workspace = true
+
 [dev-dependencies]
 jiff.workspace = true
 fake-aws = { path = "../fake-aws" }

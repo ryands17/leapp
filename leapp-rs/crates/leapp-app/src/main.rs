@@ -79,19 +79,43 @@ fn run() -> Result<(), String> {
 
     let refresh_loop =
         leapp_app::spawn_refresh_loop(leapp.clone(), rt.handle(), bridge.clone(), REFRESH_TICK);
+    let app = rune::App::new(leapp_app::spec())
+        .keep_running()
+        .on_close(leapp_app::on_close)
+        .on_quit(leapp_app::on_quit);
+    let platform = platform_for(headless, &app, &bridge);
     if !leapp_app::install(
         leapp,
         rt.handle().clone(),
         bridge,
         refresh_loop.abort_handle(),
+        platform,
     ) {
         return Err("bug: leapp_app::install ran two times".into());
     }
-    // Closing the window quits. `on_close` also runs for Cmd+Q and the Dock quit.
-    rune::App::new(leapp_app::spec())
-        .on_close(leapp_app::on_close)
-        .run();
+    // Closing the window hides it and the app stays in the menu bar. Quit (Cmd+Q, the Dock, the
+    // tray) runs `on_quit`, which cleans up.
+    app.run();
     Ok(())
+}
+
+/// The real window and menu bar icon for a run with a window; the recording fakes for a
+/// headless run and off macOS.
+fn platform_for(
+    headless: bool,
+    app: &rune::App<leapp_app::Ui>,
+    bridge: &Bridge,
+) -> leapp_app::platform::Platform {
+    #[cfg(target_os = "macos")]
+    if !headless {
+        use leapp_app::platform::mac::{MacTray, MacWindow};
+        return leapp_app::platform::Platform {
+            window: Arc::new(MacWindow::new(app.handle())),
+            tray: Arc::new(MacTray::new(bridge.clone())),
+        };
+    }
+    let _ = (headless, app, bridge);
+    leapp_app::platform::Platform::recording().0
 }
 
 #[cfg(test)]

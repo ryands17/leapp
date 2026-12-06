@@ -148,10 +148,14 @@ Run all commands in `leapp-rs/`.
 - Headless runs (`rune::is_headless()`: `--snap`, `--tree`, `--script`, `--list-scenes`, `--frames`, ...)
   use a `tempfile::TempDir` home and a `MemoryStore`, so they never touch `~/.aws` or the keychain.
   `main.rs` keeps the `TempDir` alive for the whole run.
-- Rune runs `App::on_close` for the close button, Cmd+Q and the Dock quit, so `leapp_app::on_close`
-  calls `Leapp::shutdown` for all of them (`block_on` on the UI thread). `on_quit` is not used.
+- The app is a menu bar app (`keep_running`). `leapp_app::on_close` only hides the window and the
+  Dock icon (`Platform.window.hide()`). Rune runs `leapp_app::on_quit` for Cmd+Q, the Dock quit and
+  `tx.quit()`: it calls `Leapp::shutdown` (`block_on` on the UI thread; it runs one time). The
+  tray icon is `tray-icon` (macOS only), made in `setup` through `TrayHost::start`; clicks reach
+  `Ui` as `Msg::Tray`. Tests and headless runs use `Platform::recording()`.
+  `scripts/dev-bundle.sh` makes the signed dev bundle (it touches the real keychain: owner only).
 - Core has no timer. `main.rs` starts `leapp_app::spawn_refresh_loop` with `REFRESH_TICK` (10 s)
-  after `startup`. Each tick runs in its own task (a panic ends only that tick). `on_close` aborts
+  after `startup`. Each tick runs in its own task (a panic ends only that tick). `on_quit` aborts
   the loop. Two errors of one session in one tick go in one toast message, joined with `; `.
 - The harness `Leapp` uses a `ManualClock` (`h.clock.advance(..)`, in `tests/common`; core's own
   test clock is not exported). `fake-aws` sets token expiry from the real time, so advance 36001 s

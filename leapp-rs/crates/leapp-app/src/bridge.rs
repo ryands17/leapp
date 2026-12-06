@@ -12,6 +12,8 @@ use tokio::sync::oneshot;
 /// A message for the UI. `poll` reads it on the next frame.
 #[derive(Debug)]
 pub enum Msg {
+    /// A click on the menu bar icon's menu.
+    Tray(crate::tray::TrayAction),
     /// The workspace changed. Read it again.
     Refreshed,
     /// An operation failed. The text is for the user.

@@ -150,16 +150,16 @@ fn the_loop_runs_again_after_a_tick_panics() {
 }
 
 #[test]
-fn closing_the_window_stops_the_loop() {
+fn quitting_stops_the_loop() {
     let (mut h, _) = with_active_session();
     let refresh = h.spawn_refresh_loop();
     h.rt.state.set_refresh_loop(refresh.abort_handle());
 
-    h.rt.update(leapp_app::on_close);
+    h.rt.update(leapp_app::on_quit);
 
     let ended = h
         .block_on(async { tokio::time::timeout(Duration::from_secs(2), refresh).await })
-        .expect("the loop ends after on_close");
+        .expect("the loop ends after on_quit");
     assert!(ended.expect_err("the loop is stopped").is_cancelled());
 }
 

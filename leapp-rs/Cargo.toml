@@ -24,6 +24,8 @@ uuid = { version = "1", features = ["v4", "serde"] }
 thiserror = "2"
 async-trait = "0.1"
 tempfile = "3"
+tray-icon = { version = "0.21", default-features = false }
+png = "0.17"
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "3d4e2dfcecb71890f7f4d6167e82fe6db9dbb695" }

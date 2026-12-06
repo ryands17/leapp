@@ -1,7 +1,9 @@
 //! The Leapp RS desktop UI: state, view and the bridge to `leapp-core`.
 
 mod bridge;
+pub mod platform;
 mod refresh;
+pub mod tray;
 mod views;
 
 use std::collections::{HashSet, VecDeque};
@@ -18,7 +20,9 @@ use rune_kit::{Kit, root};
 use tokio::sync::oneshot;
 
 pub use bridge::{Bridge, Msg, UiPrompter};
+use platform::Platform;
 pub use refresh::spawn_refresh_loop;
+use tray::TrayAction;
 pub use views::chained_dialog::ChainedForm;
 pub use views::create_dialog::{CreateForm, FormMode};
 
@@ -88,6 +92,8 @@ pub struct Ui {
     leapp: Arc<Leapp>,
     rt: tokio::runtime::Handle,
     bridge: Bridge,
+    /// The window and the menu bar icon.
+    platform: Platform,
     ws: Workspace,
     error: Option<String>,
     /// The clock of `poll` when the toast first showed. `None` until the next `poll`.
@@ -142,17 +148,26 @@ pub struct Ui {
     syncing: HashSet<IntegrationId>,
     /// The line of the status bar.
     status: views::status_bar::StatusLine,
-    /// The background refresh loop. `on_close` stops it.
+    /// The background refresh loop. `on_quit` stops it.
     refresh_loop: Option<tokio::task::AbortHandle>,
+    /// True after `on_quit` ran the cleanup.
+    shut_down: bool,
 }
 
 impl Ui {
-    pub fn new(leapp: Arc<Leapp>, rt: tokio::runtime::Handle, bridge: Bridge) -> Ui {
+    pub fn new(
+        leapp: Arc<Leapp>,
+        rt: tokio::runtime::Handle,
+        bridge: Bridge,
+        platform: Platform,
+    ) -> Ui {
         let ws = leapp.workspace();
+        platform.tray.set_menu(&tray::build_menu(&ws));
         Ui {
             leapp,
             rt,
             bridge,
+            platform,
             ws,
             error: None,
             error_since: None,
@@ -180,6 +195,7 @@ impl Ui {
             syncing: HashSet::new(),
             status: Default::default(),
             refresh_loop: None,
+            shut_down: false,
         }
     }
 
@@ -547,6 +563,7 @@ impl Ui {
 
     fn refresh(&mut self) {
         self.ws = self.leapp.workspace();
+        self.platform.tray.set_menu(&tray::build_menu(&self.ws));
         self.mark_starting();
         // A deleted integration shows all sessions again.
         if let Some(Nav::Integration(id)) = self.filter.nav(&self.ws)
@@ -602,6 +619,19 @@ pub fn poll(s: &mut Ui, t: f64, tx: &mut Tx) -> bool {
     for m in s.bridge.drain() {
         changed = true;
         match m {
+            Msg::Tray(action) => match action {
+                TrayAction::Open => s.platform.window.show(),
+                TrayAction::Settings => {
+                    s.platform.window.show();
+                    views::settings_dialog::open(s);
+                }
+                TrayAction::Quit => {
+                    on_quit(s, tx);
+                    tx.quit();
+                }
+                // Task 2 starts and stops the session.
+                TrayAction::Session(_) => {}
+            },
             Msg::Refreshed => s.refresh(),
             Msg::Failed(message) => {
                 s.show_error(message);
@@ -726,6 +756,10 @@ fn arm(since: &mut Option<f64>, armed: &mut bool, t: f64, tx: &mut Tx) -> bool {
 /// Gives the bridge the waker of the UI thread.
 pub fn setup(s: &mut Ui, waker: Waker) {
     s.bridge.set_waker(waker);
+    // The icon needs the UI thread with the event loop running. Give it the menu again, as the
+    // first one came before the icon.
+    s.platform.tray.start();
+    s.platform.tray.set_menu(&tray::build_menu(&s.ws));
 }
 
 /// What `spec().init` builds the [`Ui`] from.
@@ -734,6 +768,7 @@ struct Context {
     rt: tokio::runtime::Handle,
     bridge: Bridge,
     refresh_loop: tokio::task::AbortHandle,
+    platform: Platform,
 }
 
 static CONTEXT: OnceLock<Context> = OnceLock::new();
@@ -746,6 +781,7 @@ pub fn install(
     rt: tokio::runtime::Handle,
     bridge: Bridge,
     refresh_loop: tokio::task::AbortHandle,
+    platform: Platform,
 ) -> bool {
     CONTEXT
         .set(Context {
@@ -753,6 +789,7 @@ pub fn install(
             rt,
             bridge,
             refresh_loop,
+            platform,
         })
         .is_ok()
 }
@@ -761,7 +798,12 @@ fn init() -> Ui {
     let c = CONTEXT
         .get()
         .expect("call leapp_app::install before rune::run");
-    let mut ui = Ui::new(c.leapp.clone(), c.rt.clone(), c.bridge.clone());
+    let mut ui = Ui::new(
+        c.leapp.clone(),
+        c.rt.clone(),
+        c.bridge.clone(),
+        c.platform.clone(),
+    );
     ui.set_refresh_loop(c.refresh_loop.clone());
     ui
 }
@@ -982,10 +1024,20 @@ fn segments(s: &mut Ui) {
     s.set_filter(us_east);
 }
 
-/// Runs when the window closes, and on Cmd+Q and the Dock quit (Rune calls `on_close` for all
-/// three). Cleans up the managed profiles, then quits. The UI thread waits for the cleanup: it is
-/// local file and keychain work.
-pub fn on_close(s: &mut Ui, tx: &mut Tx) {
+/// Runs when the window closes. The app keeps running in the menu bar: it only hides the window
+/// and the Dock icon. Sessions and the refresh loop stay.
+pub fn on_close(s: &mut Ui, _tx: &mut Tx) {
+    s.platform.window.hide();
+}
+
+/// Runs when the app quits (Cmd+Q, the Dock quit, the tray Quit). Cleans up the managed
+/// profiles. The UI thread waits for the cleanup: it is local file and keychain work.
+pub fn on_quit(s: &mut Ui, _tx: &mut Tx) {
+    // The tray Quit runs this, then `tx.quit()` makes Rune run it again: clean up one time.
+    if s.shut_down {
+        return;
+    }
+    s.shut_down = true;
     // No refresh tick after the quit.
     if let Some(refresh_loop) = s.refresh_loop.take() {
         refresh_loop.abort();
@@ -1002,7 +1054,6 @@ pub fn on_close(s: &mut Ui, tx: &mut Tx) {
     if let Err(e) = s.rt.block_on(async move { leapp.shutdown().await }) {
         eprintln!("leapp-app: shutdown failed: {e}");
     }
-    tx.quit();
 }
 
 /// The window-level key handler: it hears a key when nothing has focus, or when the focused

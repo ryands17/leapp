@@ -210,7 +210,7 @@ fn an_mfa_question_waits_behind_an_overwrite_question() {
 }
 
 #[test]
-fn closing_the_window_with_the_mfa_dialog_open_quits() {
+fn quitting_with_the_mfa_dialog_open_ends_the_start() {
     let (mut h, id) =
         AppHarness::with_setup(|l| l.create_iam_user(mfa_iam_user("dev", "default")).unwrap());
     let leapp = h.leapp.clone();
@@ -218,8 +218,8 @@ fn closing_the_window_with_the_mfa_dialog_open_quits() {
     h.settle(|ui| ui.pending_mfa().is_some());
 
     let began = Instant::now();
-    h.rt.update(leapp_app::on_close);
-    assert!(began.elapsed() < Duration::from_secs(2), "on_close returns");
+    h.rt.update(leapp_app::on_quit);
+    assert!(began.elapsed() < Duration::from_secs(2), "on_quit returns");
 
     let result = h
         .block_on(async { tokio::time::timeout(Duration::from_secs(2), start).await })
@@ -231,7 +231,7 @@ fn closing_the_window_with_the_mfa_dialog_open_quits() {
 }
 
 #[test]
-fn closing_the_window_drops_a_question_that_the_ui_has_not_read() {
+fn quitting_drops_a_question_that_the_ui_has_not_read() {
     let (mut h, _) = AppHarness::with_setup(|_| ());
     // The questions go into the bridge. No frame runs, so `poll` does not read them.
     let (mfa_reply, mut mfa_answer) = tokio::sync::oneshot::channel();
@@ -246,7 +246,7 @@ fn closing_the_window_drops_a_question_that_the_ui_has_not_read() {
     });
     assert_eq!(h.rt.state.pending_question_count(), 0);
 
-    h.rt.update(leapp_app::on_close);
+    h.rt.update(leapp_app::on_quit);
 
     assert!(
         matches!(
