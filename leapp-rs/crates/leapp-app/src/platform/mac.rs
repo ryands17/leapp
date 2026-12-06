@@ -99,6 +99,9 @@ pub struct MacTray {
     bridge: Bridge,
     /// The last menu from `set_menu`. `start` draws it.
     pending: Mutex<Option<TrayMenu>>,
+    /// The last menu that `apply` drew. An equal menu is not drawn again: a redraw would close a
+    /// menu that the user has open.
+    drawn: Mutex<Option<TrayMenu>>,
     /// The action of each item id, read by the click handler.
     actions: Arc<Mutex<HashMap<String, TrayAction>>>,
 }
@@ -108,6 +111,7 @@ impl MacTray {
         MacTray {
             bridge,
             pending: Mutex::new(None),
+            drawn: Mutex::new(None),
             actions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -130,6 +134,7 @@ impl MacTray {
             &mut actions,
         );
         *self.actions.lock().unwrap() = actions;
+        *self.drawn.lock().unwrap() = Some(menu.clone());
         TRAY.with(|t| {
             if let Some(tray) = t.borrow().as_ref() {
                 tray.set_menu(Some(Box::new(native)));
@@ -168,6 +173,9 @@ impl TrayHost for MacTray {
 
     fn set_menu(&self, menu: &TrayMenu) {
         *self.pending.lock().unwrap() = Some(menu.clone());
+        if self.drawn.lock().unwrap().as_ref() == Some(menu) {
+            return;
+        }
         self.apply(menu);
     }
 }

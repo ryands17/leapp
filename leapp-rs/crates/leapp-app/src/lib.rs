@@ -471,6 +471,8 @@ impl Ui {
             SessionStatus::Inactive => {
                 self.starting.insert(id);
                 self.mark_starting();
+                // The menu shows the session as pending (disabled) until the start ends.
+                self.platform.tray.set_menu(&tray::build_menu(&self.ws));
                 let leapp = self.leapp.clone();
                 let bridge = self.bridge.clone();
                 let task = self.rt.spawn(async move { leapp.start(id).await });
@@ -561,10 +563,18 @@ impl Ui {
         }
     }
 
+    /// A question needs an answer: show the window if it is hidden (a tray click can start it).
+    fn show_window_for_question(&self) {
+        if !self.platform.window.is_visible() {
+            self.platform.window.show();
+        }
+    }
+
     fn refresh(&mut self) {
         self.ws = self.leapp.workspace();
-        self.platform.tray.set_menu(&tray::build_menu(&self.ws));
+        // Mark the starting sessions first: the menu must show them as pending too.
         self.mark_starting();
+        self.platform.tray.set_menu(&tray::build_menu(&self.ws));
         // A deleted integration shows all sessions again.
         if let Some(Nav::Integration(id)) = self.filter.nav(&self.ws)
             && self.ws.integration(id).is_none()
@@ -629,8 +639,12 @@ pub fn poll(s: &mut Ui, t: f64, tx: &mut Tx) -> bool {
                     on_quit(s, tx);
                     tx.quit();
                 }
-                // Task 2 starts and stops the session.
-                TrayAction::Session(_) => {}
+                TrayAction::Session(id) => {
+                    // The menu can be older than core: read the workspace again, so a gone
+                    // session is ignored (`toggle` also ignores a pending one).
+                    s.refresh();
+                    s.toggle(id);
+                }
             },
             Msg::Refreshed => s.refresh(),
             Msg::Failed(message) => {
@@ -638,13 +652,16 @@ pub fn poll(s: &mut Ui, t: f64, tx: &mut Tx) -> bool {
                 s.refresh();
             }
             Msg::ConfirmOverwrite { profile, reply } => {
+                s.show_window_for_question();
                 s.questions
                     .push_back(Question::Overwrite { profile, reply });
             }
             Msg::AskMfa { session, reply } => {
+                s.show_window_for_question();
                 s.questions.push_back(Question::Mfa { session, reply });
             }
             Msg::DeviceCode { token, code, reply } => {
+                s.show_window_for_question();
                 s.questions
                     .push_back(Question::DeviceCode { token, code, reply });
             }
