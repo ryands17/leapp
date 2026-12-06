@@ -27,6 +27,9 @@ async-trait = "0.1"
 tempfile = "3"
 tray-icon = { version = "0.21", default-features = false }
 png = "0.17"
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "std", "ansi"] }
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "3d4e2dfcecb71890f7f4d6167e82fe6db9dbb695" }

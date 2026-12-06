@@ -1,6 +1,7 @@
 //! The Leapp RS desktop UI: state, view and the bridge to `leapp-core`.
 
 mod bridge;
+pub mod logging;
 pub mod notify;
 pub mod platform;
 mod refresh;
@@ -457,6 +458,7 @@ impl Ui {
 
     /// Shows `message` in the error toast. The toast hides after [`TOAST_SECONDS`].
     pub(crate) fn show_error(&mut self, message: String) {
+        tracing::warn!(error = %message, "error shown in the toast");
         self.error = Some(message);
         self.error_since = None;
     }
@@ -1075,6 +1077,10 @@ pub fn on_quit(s: &mut Ui, _tx: &mut Tx) {
         return;
     }
     s.shut_down = true;
+    // The window goes first: the user sees the app end at once, and the cleanup (the keychain
+    // can ask a question) runs without a window that looks frozen.
+    s.platform.window.hide();
+    tracing::info!("quit: cleaning up the managed profiles");
     // No refresh tick after the quit.
     if let Some(refresh_loop) = s.refresh_loop.take() {
         refresh_loop.abort();
@@ -1088,9 +1094,12 @@ pub fn on_quit(s: &mut Ui, _tx: &mut Tx) {
     s.question_armed = false;
     s.mfa_code = empty_mfa_code();
     let leapp = s.leapp.clone();
-    if let Err(e) = s.rt.block_on(async move { leapp.shutdown().await }) {
-        eprintln!("leapp-app: shutdown failed: {e}");
+    match s.rt.block_on(async move { leapp.shutdown().await }) {
+        Ok(()) => tracing::info!("quit: cleanup done"),
+        Err(e) => tracing::error!(error = %e, "quit: cleanup failed"),
     }
+    // Rune ends the process after this function: write the last lines now.
+    logging::flush();
 }
 
 /// The window-level key handler: it hears a key when nothing has focus, or when the focused

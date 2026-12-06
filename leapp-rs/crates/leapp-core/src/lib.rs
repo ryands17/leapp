@@ -241,8 +241,14 @@ impl Leapp {
             Ok(())
         })();
         if let Err(e) = result {
-            let _ = secrets.delete(&key_id_key);
-            let _ = secrets.delete(&secret_key);
+            warn_dropped(
+                "delete the key id of a failed create",
+                secrets.delete(&key_id_key),
+            );
+            warn_dropped(
+                "delete the secret key of a failed create",
+                secrets.delete(&secret_key),
+            );
             return Err(e);
         }
         Ok(id)
@@ -332,4 +338,13 @@ fn required(field: Field, value: &str) -> Result<&str> {
         });
     }
     Ok(value)
+}
+
+/// Logs an error that the caller drops on purpose (a cleanup step after the main error, a delete
+/// of a backup after the save): the main result is right, but the user can need to know. The
+/// error text holds no secret.
+pub(crate) fn warn_dropped<T>(what: &str, result: Result<T>) {
+    if let Err(e) = result {
+        tracing::warn!(error = %e, "dropped an error while trying to {what}");
+    }
 }

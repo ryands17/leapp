@@ -212,7 +212,10 @@ impl Leapp {
         };
         // The dialog shows the code and can open the URL again, so a failed open does not end
         // the login.
-        let _ = self.config.opener.open_url(&code.verification_uri_complete);
+        crate::warn_dropped(
+            "open the browser for the SSO login",
+            self.config.opener.open_url(&code.verification_uri_complete),
+        );
 
         let poll = self.poll_token(
             &client,
@@ -333,7 +336,10 @@ impl Leapp {
         // can.
         if let Err(e) = check_login(&state, id, generation) {
             drop(state);
-            let _ = self.config.secrets.delete(&token_key(id));
+            crate::warn_dropped(
+                "delete the SSO token of a login that ended",
+                self.config.secrets.delete(&token_key(id)),
+            );
             return Err(e);
         }
         let mut next = state.ws.clone();
@@ -347,7 +353,10 @@ impl Leapp {
             // No token without its expiration in the workspace. The keychain delete runs
             // without the `state` lock.
             drop(state);
-            let _ = self.config.secrets.delete(&token_key(id));
+            crate::warn_dropped(
+                "delete the SSO token after a failed save",
+                self.config.secrets.delete(&token_key(id)),
+            );
             return Err(e);
         }
         state.ws = next;

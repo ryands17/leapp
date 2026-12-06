@@ -100,6 +100,8 @@ impl Platform {
 pub struct RecordingWindow {
     visible: AtomicBool,
     shows: AtomicUsize,
+    /// Runs inside each `hide` call, so a test can look at other state at that moment.
+    on_hide: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl Default for RecordingWindow {
@@ -107,11 +109,19 @@ impl Default for RecordingWindow {
         RecordingWindow {
             visible: AtomicBool::new(true),
             shows: AtomicUsize::new(0),
+            on_hide: Mutex::new(None),
         }
     }
 }
 
 impl RecordingWindow {
+    /// Runs `hook` inside each later `hide` call, before the window turns invisible. A test
+    /// reads state in it (for example the credentials file) to learn what happened before the
+    /// hide.
+    pub fn on_hide(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self.on_hide.lock().unwrap() = Some(Box::new(hook));
+    }
+
     pub fn visible(&self) -> bool {
         self.visible.load(Ordering::SeqCst)
     }
@@ -135,6 +145,9 @@ impl WindowControl for RecordingWindow {
     }
 
     fn hide(&self) {
+        if let Some(hook) = self.on_hide.lock().unwrap().as_ref() {
+            hook();
+        }
         self.visible.store(false, Ordering::SeqCst);
     }
 

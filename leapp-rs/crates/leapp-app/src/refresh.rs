@@ -40,7 +40,7 @@ pub fn spawn_refresh_loop(
                 // This line adds no panic payload: it could hold any value. Rust's default
                 // panic hook still prints the panic message to stderr.
                 Err(e) if e.is_panic() => {
-                    eprintln!("leapp-app: a refresh tick panicked; the next tick runs");
+                    tracing::error!("a refresh tick panicked; the next tick runs");
                 }
                 // The runtime shuts down.
                 Err(_) => return,

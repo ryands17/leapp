@@ -119,6 +119,9 @@ impl Leapp {
             let now = self.config.clock.now();
             // Before the refreshes: a refresh that stops a session must still see it `Active`.
             report.logins_expired = expired_logins(&mut state, now);
+            for login in &report.logins_expired {
+                tracing::info!(integration = %login.alias, "SSO login expired");
+            }
             state
                 .ws
                 .sessions
@@ -130,8 +133,23 @@ impl Leapp {
         for id in due {
             match self.refresh_session(id).await {
                 Refresh::Skipped => {}
-                Refresh::Done => report.refreshed.push(id),
+                Refresh::Done => {
+                    tracing::info!(
+                        session_id = %id,
+                        session = %self.session_name(id),
+                        "session refreshed"
+                    );
+                    report.refreshed.push(id);
+                }
                 Refresh::Failed { name, errors } => {
+                    for error in &errors {
+                        tracing::warn!(
+                            session_id = %id,
+                            session = %name,
+                            error = %error,
+                            "session refresh failed; the session is stopped"
+                        );
+                    }
                     report
                         .failures
                         .extend(errors.into_iter().map(|error| RefreshFailure {

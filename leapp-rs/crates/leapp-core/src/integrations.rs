@@ -116,13 +116,15 @@ impl Leapp {
                 let state = self.state.lock().unwrap();
                 state.ws.integration(id).map(|i| i.portal_region.clone())
             };
-            if let Some(region) = region {
-                let _ = self
+            if let Some(region) = region
+                && let Err(e) = self
                     .portal_client(&region)
                     .logout()
                     .access_token(token)
                     .send()
-                    .await;
+                    .await
+            {
+                tracing::warn!(error = %e, "the portal logout failed; the token is gone here");
             }
         }
 

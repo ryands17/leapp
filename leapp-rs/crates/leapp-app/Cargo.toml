@@ -6,11 +6,15 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+jiff.workspace = true
 leapp-core = { path = "../leapp-core" }
 rune = { workspace = true, default-features = true }
 rune-kit = { workspace = true, default-features = true }
 tokio.workspace = true
 tempfile.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -23,6 +27,5 @@ rune-notify.workspace = true
 tray-icon.workspace = true
 
 [dev-dependencies]
-jiff.workspace = true
 fake-aws = { path = "../fake-aws" }
 serde_json.workspace = true

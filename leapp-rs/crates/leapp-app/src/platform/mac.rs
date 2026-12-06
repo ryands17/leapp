@@ -169,7 +169,7 @@ impl TrayHost for MacTray {
             .build()
         {
             Ok(tray) => TRAY.with(|t| *t.borrow_mut() = Some(tray)),
-            Err(e) => eprintln!("leapp-app: no menu bar icon: {e}"),
+            Err(e) => tracing::error!(error = %e, "no menu bar icon"),
         }
         let menu = self.pending.lock().unwrap().clone();
         if let Some(menu) = menu {
@@ -188,7 +188,7 @@ impl TrayHost for MacTray {
 
 /// Notifications through `rune-notify` (UNUserNotificationCenter). They are silent. Only a
 /// bundled app can post: from `cargo run` there is no bundle, so a post only writes a line to
-/// stderr. A click on a notification sends `Msg::Tray(TrayAction::Open)`.
+/// the log. A click on a notification sends `Msg::Tray(TrayAction::Open)`.
 pub struct MacNotifier {
     next_id: AtomicU64,
 }
@@ -207,15 +207,14 @@ impl MacNotifier {
 impl Notifier for MacNotifier {
     fn post(&self, note: &Note) {
         if !rune_notify::available() {
-            // Task 6 moves this to `tracing` at warn.
-            eprintln!("leapp-app: notifications need the app bundle; not posted");
+            tracing::warn!("notifications need the app bundle; not posted");
             return;
         }
         let id = format!("leapp-rs-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         let posted =
             rune_notify::post(&rune_notify::Notification::new(id, &note.title).body(&note.body));
         if !posted {
-            eprintln!("leapp-app: the system refused a notification");
+            tracing::warn!("the system refused a notification");
         }
     }
 }

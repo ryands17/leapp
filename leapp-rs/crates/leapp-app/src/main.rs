@@ -42,13 +42,18 @@ impl Env {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let result = run();
+    // A quit ends the process inside `app.run()`; a failed start returns here.
+    let code = match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
+            tracing::error!(error = %message, "the app failed");
             eprintln!("leapp-app: {message}");
             ExitCode::FAILURE
         }
-    }
+    };
+    leapp_app::logging::flush();
+    code
 }
 
 fn run() -> Result<(), String> {
@@ -58,6 +63,7 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("cannot start the runtime: {e}"))?;
     let headless = rune::is_headless();
     let env = Env::new(headless)?;
+    // Only a real run writes a log file. A headless run has no subscriber, so it logs nothing (it prints a startup failure to stderr), and tests never log.
     let bridge = Bridge::new();
     let mut config = Config::new(
         env.home.clone(),
@@ -70,10 +76,22 @@ fn run() -> Result<(), String> {
         config.opener = Arc::new(SystemOpener);
     }
     let leapp = Arc::new(Leapp::open(config).map_err(|e| format!("cannot open the data: {e}"))?);
+    if !headless {
+        match leapp_app::logging::init_logging(&leapp.data_dir().join("logs")) {
+            // `app.run()` does not return on quit; `on_quit` flushes the log.
+            Ok(guard) => leapp_app::logging::keep(guard),
+            Err(e) => eprintln!("leapp-app: no log file: {e}"),
+        }
+        tracing::info!(version = env!("CARGO_PKG_VERSION"), "leapp-rs started");
+    }
 
     // A failed startup does not stop the app: the UI shows the error in its toast.
     if let Err(e) = rt.block_on(leapp.startup()) {
-        eprintln!("leapp-app: startup failed: {e}");
+        tracing::error!(error = %e, "startup failed");
+        if headless {
+            // No subscriber here: the tracing line above is lost.
+            eprintln!("leapp-app: startup failed: {e}");
+        }
         bridge.send(Msg::Failed(e.to_string()));
     }
 
