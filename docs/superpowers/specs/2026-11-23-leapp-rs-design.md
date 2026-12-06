@@ -107,8 +107,9 @@ Use these words in code names, UI labels and documents.
 - The work is divided into features. Each feature is built, tested and shown to the owner before
   the next one starts.
 - Packaging and release (signing, notarization, `.dmg`, auto-update) is the last feature (F9).
-  During development, local builds are signed with an Apple Development certificate, so the
-  keychain does not ask for a password after each build.
+  During development, local builds use the dev bundle `Leapp RS.dev.app`, signed with a
+  self-made certificate (`Leapp RS Local Signing`), so that notifications and start at login work
+  (`leapp-rs/scripts/dev-bundle.sh`).
 
 ### 8.2 Made by the designer (the owner can change them)
 
@@ -536,7 +537,7 @@ Session region (label "Region for all sessions (optional)", F5).
 - General: color theme; default region; macOS terminal; web console duration (hours, 1 to 12);
   SSM region behaviour.
 - Profiles: list of named profiles with rename and delete; add.
-- Proxy: enabled, protocol, URL, port, user, password.
+- Proxy: enabled, protocol, URL, port, user, password. Not built (owner ruling, 2026-12-06).
 - About: version, link to logs folder.
 
 ### 14.9 Menu bar (tray) menu (F8)
@@ -745,6 +746,8 @@ Acceptance tests (mostly app E2E):
 
 ### F7. Web console and SSM
 
+Status: skipped by the owner on 2026-12-06. Not built.
+
 Scope:
 - Web console (Leapp `web-console-service.ts`): get session credentials (no profile write), call
   `https://us-east-1.signin.aws.amazon.com/federation?Action=getSigninToken&sessionDuration=<s>&Session=<json>`,
@@ -772,6 +775,10 @@ Acceptance tests:
 
 ### F8. Settings, notifications, menu bar, finish
 
+Status: built on branch `f8-menu-bar` (design `docs/superpowers/specs/2026-12-06-leapp-rs-f8-menu-bar-design.md`).
+Not merged yet: the owner checks a real notification at work first. Not built: the proxy (and its
+Proxy tab) and the F7 settings (macOS terminal, web console duration, SSM region behaviour).
+
 Scope: settings window (14.8) complete; color theme (system/light/dark, follows the system when
 "system"); proxy (all AWS clients and the federation call use it; password in keychain);
 macOS notifications on refresh failure and on SSO token expiry; menu bar menu (14.9; Rune has
@@ -789,8 +796,9 @@ Acceptance tests:
 Scope: app bundle (`Leapp RS.app`) with icon and `Info.plist`; signing with Developer ID;
 notarization; `.dmg`; GitHub Actions workflow on tag (the repo already has `APPLE_TEAM_ID` in
 CI); auto-update (for example Sparkle through a crate, or a simple "new version" check against
-GitHub releases; builder proposes, owner decides). Until F9, local builds are signed with an
-Apple Development certificate (document the command in `leapp-rs/CLAUDE.md`).
+GitHub releases; builder proposes, owner decides). Until F9, local builds use
+the dev bundle (`leapp-rs/scripts/dev-bundle.sh`, documented in `leapp-rs/CLAUDE.md`), signed
+with the self-made certificate `Leapp RS Local Signing`.
 
 ## 17. Left to the builder
 
