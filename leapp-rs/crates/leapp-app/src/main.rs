@@ -77,13 +77,18 @@ fn run() -> Result<(), String> {
         bridge.send(Msg::Failed(e.to_string()));
     }
 
-    let refresh_loop =
-        leapp_app::spawn_refresh_loop(leapp.clone(), rt.handle(), bridge.clone(), REFRESH_TICK);
     let app = rune::App::new(leapp_app::spec())
         .keep_running()
         .on_close(leapp_app::on_close)
         .on_quit(leapp_app::on_quit);
     let platform = platform_for(headless, &app, &bridge);
+    let refresh_loop = leapp_app::spawn_refresh_loop(
+        leapp.clone(),
+        rt.handle(),
+        bridge.clone(),
+        REFRESH_TICK,
+        platform.notifier.clone(),
+    );
     if !leapp_app::install(
         leapp,
         rt.handle().clone(),
@@ -108,10 +113,11 @@ fn platform_for(
 ) -> leapp_app::platform::Platform {
     #[cfg(target_os = "macos")]
     if !headless {
-        use leapp_app::platform::mac::{MacTray, MacWindow};
+        use leapp_app::platform::mac::{MacNotifier, MacTray, MacWindow};
         return leapp_app::platform::Platform {
             window: Arc::new(MacWindow::new(app.handle())),
             tray: Arc::new(MacTray::new(bridge.clone())),
+            notifier: Arc::new(MacNotifier::new(bridge.clone())),
         };
     }
     let _ = (headless, app, bridge);

@@ -1,9 +1,10 @@
-//! The OS seams of the app: the window and the menu bar icon. The real ones are in `mac`; the
+//! The OS seams of the app: the window, the menu bar icon and the notifications. The real ones are in `mac`; the
 //! recording ones serve tests and headless runs, so they never touch a real window or tray.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::notify::{Notifier, RecordingNotifier};
 use crate::tray::TrayMenu;
 
 #[cfg(target_os = "macos")]
@@ -31,24 +32,35 @@ pub trait TrayHost: Send + Sync {
 pub struct Platform {
     pub window: Arc<dyn WindowControl>,
     pub tray: Arc<dyn TrayHost>,
+    pub notifier: Arc<dyn Notifier>,
 }
 
 /// The recording fakes behind a [`Platform::recording`].
 pub struct Recorders {
     pub window: Arc<RecordingWindow>,
     pub tray: Arc<RecordingTray>,
+    pub notifier: Arc<RecordingNotifier>,
 }
 
 impl Platform {
-    /// A platform whose window and tray only record what they were asked.
+    /// A platform whose window, tray and notifier only record what they were asked.
     pub fn recording() -> (Platform, Recorders) {
         let window = Arc::new(RecordingWindow::default());
         let tray = Arc::new(RecordingTray::default());
+        let notifier = Arc::new(RecordingNotifier::default());
         let platform = Platform {
             window: window.clone(),
             tray: tray.clone(),
+            notifier: notifier.clone(),
         };
-        (platform, Recorders { window, tray })
+        (
+            platform,
+            Recorders {
+                window,
+                tray,
+                notifier,
+            },
+        )
     }
 }
 

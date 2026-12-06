@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rune::AppHandle;
@@ -14,6 +15,7 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use super::{TrayHost, WindowControl};
+use crate::notify::{Note, Notifier};
 use crate::tray::{TrayAction, TrayItem, TrayMenu};
 use crate::{Bridge, Msg, Ui};
 
@@ -177,5 +179,39 @@ impl TrayHost for MacTray {
             return;
         }
         self.apply(menu);
+    }
+}
+
+/// Notifications through `rune-notify` (UNUserNotificationCenter). They are silent. Only a
+/// bundled app can post: from `cargo run` there is no bundle, so a post only writes a line to
+/// stderr. A click on a notification sends `Msg::Tray(TrayAction::Open)`.
+pub struct MacNotifier {
+    next_id: AtomicU64,
+}
+
+impl MacNotifier {
+    pub fn new(bridge: Bridge) -> MacNotifier {
+        // At launch, so that a click that started the app arrives too. The handler runs on any
+        // thread; the bridge wakes the UI.
+        rune_notify::on_click(move |_click| bridge.send(Msg::Tray(TrayAction::Open)));
+        MacNotifier {
+            next_id: AtomicU64::new(1),
+        }
+    }
+}
+
+impl Notifier for MacNotifier {
+    fn post(&self, note: &Note) {
+        if !rune_notify::available() {
+            // Task 6 moves this to `tracing` at warn.
+            eprintln!("leapp-app: notifications need the app bundle; not posted");
+            return;
+        }
+        let id = format!("leapp-rs-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
+        let posted =
+            rune_notify::post(&rune_notify::Notification::new(id, &note.title).body(&note.body));
+        if !posted {
+            eprintln!("leapp-app: the system refused a notification");
+        }
     }
 }

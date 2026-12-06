@@ -1,6 +1,7 @@
 //! The Leapp RS desktop UI: state, view and the bridge to `leapp-core`.
 
 mod bridge;
+pub mod notify;
 pub mod platform;
 mod refresh;
 pub mod tray;

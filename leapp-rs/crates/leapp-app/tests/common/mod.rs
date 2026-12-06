@@ -207,6 +207,7 @@ impl AppHarness {
             self.tokio.handle(),
             self.bridge.clone(),
             Duration::from_millis(10),
+            self.platform.notifier.clone(),
         )
     }
 

@@ -8,10 +8,14 @@ use leapp_core::{Leapp, RefreshReport};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
+use crate::notify::{Notifier, notification_for};
 use crate::{Bridge, Msg};
 
 /// Calls `leapp.refresh_tick()` on `rt` every `every`, the first time at once. Each failed
 /// session gives one [`Msg::Failed`]; a report that is not empty also gives [`Msg::Refreshed`].
+/// A tick gives at most one note to `notifier`, built from the whole report. It is posted from
+/// the loop's task: `rune-notify` posts from any thread (the UNUserNotificationCenter is thread
+/// safe and the post needs no UI state), and a note then does not wait for a UI frame.
 ///
 /// Each tick runs in its own task: a tick that panics ends only that tick, and the next tick
 /// runs. Abort the returned handle to stop the loop (`on_close` does it). A tick in flight then
@@ -21,6 +25,7 @@ pub fn spawn_refresh_loop(
     rt: &tokio::runtime::Handle,
     bridge: Bridge,
     every: Duration,
+    notifier: Arc<dyn Notifier>,
 ) -> JoinHandle<()> {
     let ticks = rt.clone();
     rt.spawn(async move {
@@ -31,7 +36,7 @@ pub fn spawn_refresh_loop(
             interval.tick().await;
             let leapp = leapp.clone();
             match ticks.spawn(async move { leapp.refresh_tick().await }).await {
-                Ok(report) => send_report(&bridge, &report),
+                Ok(report) => send_report(&bridge, notifier.as_ref(), &report),
                 // This line adds no panic payload: it could hold any value. Rust's default
                 // panic hook still prints the panic message to stderr.
                 Err(e) if e.is_panic() => {
@@ -44,7 +49,10 @@ pub fn spawn_refresh_loop(
     })
 }
 
-fn send_report(bridge: &Bridge, report: &RefreshReport) {
+fn send_report(bridge: &Bridge, notifier: &dyn Notifier, report: &RefreshReport) {
+    if let Some(note) = notification_for(report) {
+        notifier.post(&note);
+    }
     for message in failure_messages(report) {
         bridge.send(Msg::Failed(message));
     }
