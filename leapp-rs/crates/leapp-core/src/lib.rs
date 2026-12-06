@@ -31,9 +31,9 @@ pub use config::{
 pub use error::{Error, Field, Result};
 pub use filter::{Nav, Provider, SessionFilter};
 pub use model::{
-    Column, IamRoleChainedUpdate, IamUserUpdate, Integration, IntegrationId, IntegrationUpdate,
-    ManagedProfile, NamedProfile, NewIamRoleChained, NewIamUser, NewIntegration, Segment, Session,
-    SessionId, SessionKind, SessionStatus, Settings, Workspace,
+    ColorTheme, Column, IamRoleChainedUpdate, IamUserUpdate, Integration, IntegrationId,
+    IntegrationUpdate, ManagedProfile, NamedProfile, NewIamRoleChained, NewIamUser, NewIntegration,
+    Segment, Session, SessionId, SessionKind, SessionStatus, Settings, Workspace,
 };
 pub use refresh::{
     ExpiredLogin, REFRESH_TICK, RefreshFailure, RefreshReport, SESSION_DURATION, StopReason,
@@ -126,6 +126,11 @@ impl Leapp {
         self.config.opener.open_url(url)
     }
 
+    /// Opens the folder `path` in the file manager. It fails if `path` is not a folder.
+    pub fn open_dir(&self, path: &std::path::Path) -> Result<()> {
+        self.config.opener.open_dir(path)
+    }
+
     /// Saves the settings. The default region must be one of `regions::REGIONS`.
     pub fn update_settings(&self, settings: Settings) -> Result<()> {
         check_region(&settings.default_region)?;
@@ -169,6 +174,22 @@ impl Leapp {
         store::save(&self.workspace_path, &next)?;
         state.ws = next;
         Ok(())
+    }
+
+    /// Sets the color theme. Only this field changes; the change and the save happen under one
+    /// `state` lock, so it cannot overwrite another setting.
+    pub fn set_color_theme(&self, theme: ColorTheme) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.ws.clone();
+        next.settings.color_theme = theme;
+        store::save(&self.workspace_path, &next)?;
+        state.ws = next;
+        Ok(())
+    }
+
+    /// The folder of the app files (`~/.leapp-rs` in the real app).
+    pub fn data_dir(&self) -> &std::path::Path {
+        &self.config.data_dir
     }
 
     pub fn create_iam_user(&self, req: NewIamUser) -> Result<SessionId> {

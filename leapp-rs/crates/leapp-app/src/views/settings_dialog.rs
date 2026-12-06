@@ -1,12 +1,16 @@
 //! The Settings dialog (spec 14.8, tabs like Leapp `options-dialog`): the General tab with the
 //! default region, and the Profiles tab with the named profiles (F23-R13).
 
-use leapp_core::{Error, NamedProfile, Settings};
+use leapp_core::{ColorTheme, Error, NamedProfile, Settings};
 use rune::{El, Icon, ScrollSpec, TextEdit, Tx, col, el, hairline, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, Checkbox, Combobox, ComboboxOption, ComboboxState, Dialog, IconButton,
+    IconButtonVariant, Kit, Placement, TextInput,
+};
 use uuid::Uuid;
 
 use super::fields::{FIELD_WIDTH, RegionChoice, field, region_field};
+use crate::platform::LoginStatus;
 use crate::{Msg, Ui};
 
 const DIALOG_WIDTH: f32 = 560.0;
@@ -51,6 +55,7 @@ pub(crate) enum Tab {
     #[default]
     General,
     Profiles,
+    About,
 }
 
 /// The open rename of one profile. Its name field is [`SettingsState::rename_name`].
@@ -82,6 +87,14 @@ pub(crate) struct SettingsState {
     pub(crate) open: bool,
     tab: Tab,
     region: RegionChoice,
+    /// The list state of the theme select.
+    theme: ComboboxState,
+    /// The login item as the system last reported it. It is `Off` until the first read (started
+    /// when the dialog opens) ends.
+    login: LoginStatus,
+    /// A read or change of the login item runs. A tap on the box waits until it ends.
+    login_busy: bool,
+    login_error: Option<String>,
     new_profile: TextEdit,
     new_profile_error: Option<String>,
     rename: Option<Rename>,
@@ -94,6 +107,12 @@ pub(crate) struct SettingsState {
     pub(crate) delete: Option<DeleteProfileAsk>,
 }
 
+impl SettingsState {
+    pub(crate) fn login_busy(&self) -> bool {
+        self.login_busy
+    }
+}
+
 /// Opens the dialog on the General tab, with the saved default region.
 pub(crate) fn open(s: &mut Ui) {
     s.settings = SettingsState {
@@ -102,12 +121,19 @@ pub(crate) fn open(s: &mut Ui) {
         next_rename_token: s.settings.next_rename_token,
         ..SettingsState::default()
     };
+    run_login_item(s, LoginRequest::Read);
 }
 
 /// Opens the dialog on the Profiles tab. For the headless scene only.
 pub(crate) fn open_profiles(s: &mut Ui) {
     open(s);
     show_tab(s, Tab::Profiles);
+}
+
+/// Opens the dialog on the About tab. For the headless scene only.
+pub(crate) fn open_about(s: &mut Ui) {
+    open(s);
+    show_tab(s, Tab::About);
 }
 
 /// Closes the dialog. A rename that runs still ends; its error shows in the toast.
@@ -136,6 +162,113 @@ fn save_region(s: &mut Ui) {
         s.show_error(e.to_string());
     }
     s.refresh();
+}
+
+/// The theme options, as `(id, label)`.
+const THEMES: [(&str, &str, ColorTheme); 3] = [
+    ("system", "System", ColorTheme::System),
+    ("light", "Light", ColorTheme::Light),
+    ("dark", "Dark", ColorTheme::Dark),
+];
+
+fn theme_id(theme: ColorTheme) -> &'static str {
+    THEMES
+        .iter()
+        .find(|t| t.2 == theme)
+        .map_or("system", |t| t.0)
+}
+
+/// Saves the chosen theme. Only the theme changes. An error shows in the toast.
+fn choose_theme(s: &mut Ui, id: &str) {
+    let Some(theme) = THEMES.iter().find(|t| t.0 == id).map(|t| t.2) else {
+        return;
+    };
+    if let Err(e) = s.leapp.set_color_theme(theme) {
+        s.show_error(e.to_string());
+    }
+    s.refresh();
+}
+
+/// What the worker does with the login item.
+#[derive(Clone, Copy)]
+enum LoginRequest {
+    /// Read the status.
+    Read,
+    /// Read the status, then turn it the other way: on if it is off, else off. The read is
+    /// fresh, so a change in System Settings since the dialog opened does not make a wrong
+    /// toggle.
+    Toggle,
+}
+
+/// Runs `request` on a worker thread (ServiceManagement can block). The result comes back as
+/// `Msg::LoginItemDone`.
+fn run_login_item(s: &mut Ui, request: LoginRequest) {
+    s.settings.login_busy = true;
+    let item = s.platform.login_item.clone();
+    let bridge = s.bridge.clone();
+    s.rt.spawn_blocking(move || {
+        let result = match request {
+            LoginRequest::Read => item.status(),
+            LoginRequest::Toggle => item
+                .status()
+                .and_then(|now| item.set_enabled(now == LoginStatus::Off)),
+        };
+        bridge.send(Msg::LoginItemDone(result));
+    });
+}
+
+/// A tap on the box. It does nothing while a request runs.
+fn toggle_start_at_login(s: &mut Ui) {
+    if s.settings.login_busy {
+        return;
+    }
+    s.settings.login_error = None;
+    run_login_item(s, LoginRequest::Toggle);
+}
+
+/// The result of a read or change of the login item. The box shows what the system reports;
+/// an error shows under the box.
+pub(crate) fn login_item_done(s: &mut Ui, result: Result<LoginStatus, String>) {
+    s.settings.login_busy = false;
+    match result {
+        Ok(status) => s.settings.login = status,
+        Err(message) => s.settings.login_error = Some(message),
+    }
+}
+
+/// The text under the box: an error, or the hint to allow the app in System Settings.
+fn login_note(st: &SettingsState) -> Option<&str> {
+    st.login_error.as_deref().or(match st.login {
+        LoginStatus::NeedsApproval => {
+            Some("Allow Leapp RS in System Settings \u{2192} Login Items")
+        }
+        _ => None,
+    })
+}
+
+/// The logs folder: `<data dir>/logs`.
+fn logs_dir(s: &Ui) -> std::path::PathBuf {
+    s.leapp.data_dir().join("logs")
+}
+
+/// The path with `~` for the home folder.
+fn tilde(path: &std::path::Path) -> String {
+    match std::env::home_dir().and_then(|h| path.strip_prefix(h).ok().map(|p| p.to_path_buf())) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// Opens the logs folder in Finder. It creates the folder first: it may not exist yet.
+fn open_logs(s: &mut Ui) {
+    let dir = logs_dir(s);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        s.show_error(format!("cannot create {}: {e}", tilde(&dir)));
+        return;
+    }
+    if let Err(e) = s.leapp.open_dir(&dir) {
+        s.show_error(e.to_string());
+    }
 }
 
 /// Adds the typed profile. A name error shows under the field; the field is emptied on success.
@@ -282,8 +415,9 @@ pub(crate) fn build(s: &Ui, k: &Kit, layer: &mut Vec<El>) {
         return;
     }
     let content = match st.tab {
-        Tab::General => general(st, k, layer),
+        Tab::General => general(s, k, layer),
         Tab::Profiles => profiles(s, k),
+        Tab::About => about(s, k),
     };
     let body = col()
         .key("dlg-settings")
@@ -334,6 +468,7 @@ fn tabs(current: Tab, k: &Kit) -> El {
         .gap(4.0)
         .child(tab("General", "tab-general", Tab::General))
         .child(tab("Profiles", "tab-profiles", Tab::Profiles))
+        .child(tab("About", "tab-about", Tab::About))
 }
 
 fn heading(label: &str, k: &Kit) -> El {
@@ -342,7 +477,8 @@ fn heading(label: &str, k: &Kit) -> El {
         .color(k.c.text_base)
 }
 
-fn general(st: &SettingsState, k: &Kit, layer: &mut Vec<El>) -> El {
+fn general(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
+    let st = &s.settings;
     let region = region_field(
         "sel-default-region",
         &st.region,
@@ -354,6 +490,14 @@ fn general(st: &SettingsState, k: &Kit, layer: &mut Vec<El>) -> El {
     col()
         .w_full()
         .gap(12.0)
+        .child(heading("Appearance", k))
+        .child(field(
+            k,
+            "Color theme",
+            "err-color-theme",
+            None,
+            theme_select(s, k, layer),
+        ))
         .child(heading("Default Regions", k))
         .child(field(
             k,
@@ -362,6 +506,83 @@ fn general(st: &SettingsState, k: &Kit, layer: &mut Vec<El>) -> El {
             None,
             region,
         ))
+        .child(heading("Startup", k))
+        .child(field(
+            k,
+            "Start at login",
+            "err-start-at-login",
+            login_note(st),
+            Checkbox::new(st.login != LoginStatus::Off)
+                .label("Open Leapp RS when I log in")
+                .on_toggle(toggle_start_at_login)
+                .build(k)
+                .key("chk-start-at-login"),
+        ))
+}
+
+/// The theme select `sel-theme`: trigger `sel-theme-value-trigger`, options
+/// `sel-theme-option-system|light|dark`.
+fn theme_select(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
+    let options: Vec<ComboboxOption> = THEMES
+        .iter()
+        .map(|t| ComboboxOption::new(t.0, t.1))
+        .collect();
+    let current = theme_id(s.ws.settings.color_theme);
+    let select = Combobox::new("sel-theme", &s.settings.theme, &options, |s: &mut Ui| {
+        &mut s.settings.theme
+    })
+    .current(Some(current))
+    .width(FIELD_WIDTH)
+    .placement(Placement::BottomStart)
+    .label("Color theme")
+    .search_placeholder("Search themes")
+    .empty_message("No theme matches")
+    .on_choose(|s: &mut Ui, id: &str, _tx: &mut Tx| choose_theme(s, id))
+    .build(k, layer);
+    el().key("sel-theme").child(select)
+}
+
+fn about(s: &Ui, k: &Kit) -> El {
+    let line = |label: &str, value: El| {
+        row()
+            .w_full()
+            .gap(12.0)
+            .child(
+                text(label.to_string())
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted)
+                    .w(120.0),
+            )
+            .child(value)
+    };
+    col()
+        .w_full()
+        .gap(12.0)
+        .child(heading("Leapp RS", k))
+        .child(line(
+            "Version",
+            text(env!("CARGO_PKG_VERSION"))
+                .key("txt-version")
+                .font(k.ty.ui)
+                .color(k.c.text_base),
+        ))
+        .child(line(
+            "Logs",
+            text(tilde(&logs_dir(s)))
+                .key("txt-logs-path")
+                .truncate_middle()
+                .shrink()
+                .font(k.ty.ui)
+                .color(k.c.text_base),
+        ))
+        .child(
+            row().child(
+                Button::new("Open logs folder")
+                    .on_press(open_logs)
+                    .build(k)
+                    .key("btn-open-logs"),
+            ),
+        )
 }
 
 fn profiles(s: &Ui, k: &Kit) -> El {

@@ -14,7 +14,7 @@ use rune::AppHandle;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-use super::{TrayHost, WindowControl};
+use super::{LoginItem, LoginStatus, TrayHost, WindowControl};
 use crate::notify::{Note, Notifier};
 use crate::tray::{TrayAction, TrayItem, TrayMenu};
 use crate::{Bridge, Msg, Ui};
@@ -41,6 +41,10 @@ impl WindowControl for MacWindow {
 
     fn hide(&self) {
         self.handle.hide();
+        self.handle.set_dock_icon(false);
+    }
+
+    fn start_closed(&self) {
         self.handle.set_dock_icon(false);
     }
 
@@ -214,4 +218,112 @@ impl Notifier for MacNotifier {
             eprintln!("leapp-app: the system refused a notification");
         }
     }
+}
+
+/// The login item through `SMAppService.mainAppService` (macOS 13 and later). It works only from
+/// an app bundle: from `cargo run` the calls fail, and the error text goes to the Settings dialog.
+/// The calls can block, so the UI runs them on a worker thread; each runs in its own autorelease
+/// pool, as a worker thread has none.
+#[derive(Default)]
+pub struct MacLoginItem;
+
+impl MacLoginItem {
+    pub fn new() -> MacLoginItem {
+        MacLoginItem
+    }
+}
+
+fn read_status() -> Result<LoginStatus, String> {
+    use objc2_service_management::{SMAppService, SMAppServiceStatus};
+    // SAFETY: `mainAppService` and `status` have no preconditions.
+    let status = unsafe { SMAppService::mainAppService().status() };
+    match status {
+        SMAppServiceStatus::NotRegistered | SMAppServiceStatus::NotFound => Ok(LoginStatus::Off),
+        SMAppServiceStatus::Enabled => Ok(LoginStatus::On),
+        SMAppServiceStatus::RequiresApproval => Ok(LoginStatus::NeedsApproval),
+        _ => Err("macOS gave an unknown login item status".to_string()),
+    }
+}
+
+fn change(on: bool) -> Result<LoginStatus, String> {
+    use objc2_service_management::SMAppService;
+    // SAFETY: `mainAppService` has no preconditions.
+    let service = unsafe { SMAppService::mainAppService() };
+    let now = read_status()?;
+    // Register only an app that is not registered; unregister one that is (also one that waits
+    // for approval).
+    if on && now == LoginStatus::Off {
+        // SAFETY: a synchronous call with no preconditions.
+        unsafe { service.registerAndReturnError() }
+            .map_err(|e| e.localizedDescription().to_string())?;
+    } else if !on && now != LoginStatus::Off {
+        // SAFETY: as above.
+        unsafe { service.unregisterAndReturnError() }
+            .map_err(|e| e.localizedDescription().to_string())?;
+    }
+    read_status()
+}
+
+impl LoginItem for MacLoginItem {
+    fn status(&self) -> Result<LoginStatus, String> {
+        objc2::rc::autoreleasepool(|_| read_status())
+    }
+
+    fn set_enabled(&self, on: bool) -> Result<LoginStatus, String> {
+        objc2::rc::autoreleasepool(|_| change(on))
+    }
+}
+
+const OPEN_APPLICATION: u32 = u32::from_be_bytes(*b"oapp");
+const PROP_DATA: u32 = u32::from_be_bytes(*b"prdt");
+const LAUNCHED_AS_LOGIN_ITEM: u32 = u32::from_be_bytes(*b"lgit");
+
+/// Whether macOS started the app as a login item. It is valid only while AppKit finishes
+/// launching, inside the open-application Apple event.
+fn launched_as_login_item() -> bool {
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager};
+    let Some(event) = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent() else {
+        return false;
+    };
+    // SAFETY: `eventID` and `paramDescriptorForKeyword:` take and return four-character codes and
+    // an optional descriptor, as declared here.
+    let (event_id, data): (u32, Option<Retained<NSAppleEventDescriptor>>) = unsafe {
+        (
+            msg_send![&*event, eventID],
+            msg_send![&*event, paramDescriptorForKeyword: PROP_DATA],
+        )
+    };
+    event_id == OPEN_APPLICATION
+        && data.is_some_and(|data| data.enumCodeValue() == LAUNCHED_AS_LOGIN_ITEM)
+}
+
+/// Asks AppKit for a call when it has finished launching. The call sends `Msg::Launched`, which
+/// says if macOS started the app as a login item. The app starts without a window, so `poll`
+/// opens it for a normal launch and never makes it for a login launch. Call this before the event
+/// loop runs: the Apple event is valid only during that notification.
+pub fn observe_login_launch(bridge: Bridge) {
+    use std::ptr::NonNull;
+
+    use block2::RcBlock;
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
+
+    let name = NSString::from_str("NSApplicationDidFinishLaunchingNotification");
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+        bridge.send(Msg::Launched {
+            at_login: launched_as_login_item(),
+        });
+    });
+    // SAFETY: the block is `Send` (a `Bridge` is) and runs on the posting thread, the main one;
+    // the center retains it. The observer lives for the whole run, so it is never removed.
+    let observer = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(&name),
+            None,
+            None,
+            &block,
+        )
+    };
+    std::mem::forget(observer);
 }

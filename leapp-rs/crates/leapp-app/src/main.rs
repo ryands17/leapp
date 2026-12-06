@@ -77,10 +77,15 @@ fn run() -> Result<(), String> {
         bridge.send(Msg::Failed(e.to_string()));
     }
 
-    let app = rune::App::new(leapp_app::spec())
+    let mut app = rune::App::new(leapp_app::spec())
         .keep_running()
         .on_close(leapp_app::on_close)
         .on_quit(leapp_app::on_quit);
+    // A real run starts without a window. When AppKit finishes launching, `Msg::Launched` opens
+    // it, except for a login launch (`observe_login_launch`). A headless run keeps its window.
+    if !headless {
+        app = app.windowless();
+    }
     let platform = platform_for(headless, &app, &bridge);
     let refresh_loop = leapp_app::spawn_refresh_loop(
         leapp.clone(),
@@ -113,11 +118,15 @@ fn platform_for(
 ) -> leapp_app::platform::Platform {
     #[cfg(target_os = "macos")]
     if !headless {
-        use leapp_app::platform::mac::{MacNotifier, MacTray, MacWindow};
+        use leapp_app::platform::mac::{
+            MacLoginItem, MacNotifier, MacTray, MacWindow, observe_login_launch,
+        };
+        observe_login_launch(bridge.clone());
         return leapp_app::platform::Platform {
             window: Arc::new(MacWindow::new(app.handle())),
             tray: Arc::new(MacTray::new(bridge.clone())),
             notifier: Arc::new(MacNotifier::new(bridge.clone())),
+            login_item: Arc::new(MacLoginItem::new()),
         };
     }
     let _ = (headless, app, bridge);

@@ -382,6 +382,11 @@ impl Ui {
         }
     }
 
+    /// True while a read or change of the login item runs off the UI thread.
+    pub fn login_item_busy(&self) -> bool {
+        self.settings.login_busy()
+    }
+
     /// How many questions wait for an answer, the open one included.
     pub fn pending_question_count(&self) -> usize {
         self.questions.len()
@@ -590,7 +595,12 @@ impl Ui {
 }
 
 pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
-    let k = Kit::neutral(cx.system_dark());
+    let dark = match s.ws.settings.color_theme {
+        leapp_core::ColorTheme::System => cx.system_dark(),
+        leapp_core::ColorTheme::Light => false,
+        leapp_core::ColorTheme::Dark => true,
+    };
+    let k = Kit::neutral(dark);
     let mut layer = Vec::new();
     let main = views::main_window::view(s, &k, &mut layer);
     views::type_chooser::build(s, &k, &mut layer);
@@ -647,6 +657,9 @@ pub fn poll(s: &mut Ui, t: f64, tx: &mut Tx) -> bool {
                     s.toggle(id);
                 }
             },
+            Msg::Launched { at_login: true } => s.platform.window.start_closed(),
+            Msg::Launched { at_login: false } => s.platform.window.show(),
+            Msg::LoginItemDone(result) => views::settings_dialog::login_item_done(s, result),
             Msg::Refreshed => s.refresh(),
             Msg::Failed(message) => {
                 s.show_error(message);
@@ -841,6 +854,7 @@ const SCENES: &[Scene] = &[
         views::create_dialog::open_with_profile_list,
     ),
     ("settings-profiles", settings_profiles),
+    ("settings-about", settings_about),
     ("chained-dialog", chained_dialog),
     ("choose-type", views::type_chooser::open),
     ("integration-dialog", views::integration_dialog::open),
@@ -953,6 +967,11 @@ fn settings_profiles(s: &mut Ui) {
     }
     s.refresh();
     views::settings_dialog::open_profiles(s);
+}
+
+/// The Settings dialog on the About tab.
+fn settings_about(s: &mut Ui) {
+    views::settings_dialog::open_about(s);
 }
 
 /// The chained form on top of one IAM User, which it can use as the assumer session.

@@ -75,6 +75,19 @@ pub struct Settings {
     /// The table columns that show, in the fixed order of [`Column`]. Always has
     /// [`Column::Session`] (`Leapp::update_settings` refuses a list without it).
     pub visible_columns: Vec<Column>,
+    /// The color theme of the app. `System` follows macOS.
+    pub color_theme: ColorTheme,
+}
+
+/// The color theme setting. A missing value in `workspace.json` is `System`.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorTheme {
+    /// Follow the light or dark setting of macOS.
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 /// A column of the session table.
@@ -104,6 +117,7 @@ impl Default for Settings {
         Settings {
             default_region: crate::regions::DEFAULT_REGION.to_string(),
             visible_columns: Column::ALL.to_vec(),
+            color_theme: ColorTheme::default(),
         }
     }
 }
