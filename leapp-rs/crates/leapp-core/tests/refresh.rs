@@ -175,23 +175,21 @@ async fn a_stopped_session_is_not_refreshed() {
 }
 
 #[tokio::test]
-async fn a_cancelled_mfa_on_refresh_stops_the_session() {
+async fn a_refresh_that_needs_mfa_stops_the_session_without_asking() {
     let (h, clock) = Harness::with_manual_clock().await;
     let mut req = h.iam_user("dev", "default");
     req.mfa_device = Some(DEVICE.to_string());
     let id = h.leapp.create_iam_user(req).unwrap();
-    h.prompter.mfa_answers(vec![Some("123456"), None]);
+    h.prompter.mfa_answers(vec![Some("123456")]);
     h.leapp.start(id).await.unwrap();
     clock.advance(secs(36001));
 
     let report = h.leapp.refresh_tick().await;
 
     assert_eq!(report.failures.len(), 1, "{report:?}");
-    assert_eq!(
-        report.failures[0].error.to_string(),
-        "Missing Multi Factor Authentication code"
-    );
-    assert_eq!(h.prompter.mfa_asked(), ["dev", "dev"]);
+    assert_eq!(report.failures[0].error.to_string(), "MFA code needed");
+    // F8: only the question of the start; a refresh never asks.
+    assert_eq!(h.prompter.mfa_asked(), ["dev"]);
     assert_eq!(status(&h, id), SessionStatus::Inactive);
     assert!(
         !h.credentials_text()

@@ -10,6 +10,15 @@ pub use chained::{ASSUME_ROLE_DURATION, DEFAULT_ROLE_SESSION_NAME};
 use iam_user::Issued;
 pub use iam_user::TOKEN_REUSE_MARGIN;
 
+/// Whether an action may ask the user a question that the user did not start (an MFA code, an
+/// SSO login). A start asks (`Ask`); a refresh never does (`Never`): it returns
+/// `Error::MfaNeeded` or `Error::SsoLoginNeeded` and the session stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Interaction {
+    Ask,
+    Never,
+}
+
 use std::collections::HashSet;
 use std::sync::Mutex;
 
@@ -82,7 +91,13 @@ impl Leapp {
         let pending = PendingGuard::arm(&self.state, id);
 
         let result = self
-            .activate_and_store_account(id, &profile, consent_carried, key_generation)
+            .activate_and_store_account(
+                id,
+                &profile,
+                consent_carried,
+                key_generation,
+                Interaction::Ask,
+            )
             .await;
         if result.is_err() {
             let mut state = self.state.lock().unwrap();
@@ -130,7 +145,7 @@ impl Leapp {
         let pending = PendingGuard::arm(&self.state, id);
 
         let refresh = match self
-            .activate_and_store_account(id, &profile, false, key_generation)
+            .activate_and_store_account(id, &profile, false, key_generation, Interaction::Never)
             .await
         {
             Ok(()) => Refresh::Done,
@@ -171,8 +186,11 @@ impl Leapp {
         profile: &str,
         consent_carried: bool,
         key_generation: u64,
+        interaction: Interaction,
     ) -> Result<()> {
-        let fresh = self.activate(id, profile, consent_carried).await?;
+        let fresh = self
+            .activate(id, profile, consent_carried, interaction)
+            .await?;
         // Only an activation that called `GetSessionToken` gets here with credentials, and only
         // while the session has no account.
         if let Some(temp) = fresh
@@ -364,6 +382,7 @@ impl Leapp {
         id: SessionId,
         profile: &str,
         consent_carried: bool,
+        interaction: Interaction,
     ) -> Result<Option<SectionBody>> {
         let (session, existing) = {
             let state = self.state.lock().unwrap();
@@ -420,7 +439,15 @@ impl Leapp {
         }
 
         match self
-            .write_active(id, profile, &session, &file, had_original, managed_already)
+            .write_active(
+                id,
+                profile,
+                &session,
+                &file,
+                had_original,
+                managed_already,
+                interaction,
+            )
             .await
         {
             Ok(fresh) => Ok(fresh),
@@ -440,6 +467,7 @@ impl Leapp {
     /// Write-ahead order: the managed entry is saved before the file is written, so a crash
     /// after the file write still lets `startup` put the user's section back from the backup.
     /// On error, the second value says if the caller may delete the backup.
+    #[allow(clippy::too_many_arguments)] // one call site; a struct would only rename them
     async fn write_active(
         &self,
         id: SessionId,
@@ -448,13 +476,14 @@ impl Leapp {
         file: &CredentialsFile,
         had_original: bool,
         managed_already: bool,
+        interaction: Interaction,
     ) -> std::result::Result<Option<SectionBody>, (Error, BackupFate)> {
         let Issued {
             body,
             expiration,
             fresh,
         } = self
-            .session_credentials(session, &mut Vec::new())
+            .session_credentials(session, &mut Vec::new(), interaction)
             .await
             .map_err(|e| (e, BackupFate::Delete))?;
 

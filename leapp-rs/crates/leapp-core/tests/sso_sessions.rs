@@ -189,23 +189,20 @@ async fn an_active_sso_session_is_refreshed() {
 }
 
 #[tokio::test]
-async fn a_refresh_logs_in_when_the_token_expired() {
+async fn a_refresh_does_not_log_in_when_the_token_expired() {
     let (h, clock, id, admin) = synced().await;
     h.leapp.start(admin).await.unwrap();
     clock.advance(SignedDuration::from_secs(28801));
 
     let report = h.leapp.refresh_tick().await;
 
-    assert!(report.failures.is_empty(), "{:?}", report.failures);
-    assert_eq!(report.refreshed, [admin]);
-    assert_eq!(h.prompter.device_codes().len(), 2);
-    let roles = calls(&h, "GetRoleCredentials");
-    assert_eq!(roles.len(), 2);
-    assert_eq!(roles[1].bearer_token.as_deref(), Some("fake-sso-access-2"));
-    assert_eq!(token_of(&h, id).as_deref(), Some("fake-sso-access-2"));
-    let text = h.credentials_text().unwrap();
-    assert!(text.contains("aws_access_key_id = ASIASSO0002"), "{text}");
-    assert_eq!(status(&h, admin), SessionStatus::Active);
+    // F8: a refresh never logs in. The session stops; the user logs in with the next start.
+    assert!(report.refreshed.is_empty());
+    assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+    assert_eq!(h.prompter.device_codes().len(), 1);
+    assert_eq!(calls(&h, "GetRoleCredentials").len(), 1);
+    assert_eq!(token_of(&h, id).as_deref(), Some("fake-sso-access-1"));
+    assert_eq!(status(&h, admin), SessionStatus::Inactive);
 }
 
 /// Adds the chained session `C` on profile `ci` with the parent `parent`.

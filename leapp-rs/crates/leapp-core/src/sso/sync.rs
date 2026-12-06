@@ -12,6 +12,7 @@ use crate::error::{Error, Result};
 use crate::model::{
     DEFAULT_PROFILE, IntegrationId, Session, SessionId, SessionKind, SessionStatus, Workspace,
 };
+use crate::sessions::Interaction;
 use crate::{Leapp, profile_id_for, store};
 
 /// A role that the portal gives.
@@ -91,7 +92,7 @@ impl Leapp {
         let throttle = Throttle::new(SSO_MAX_TPS, SSO_THROTTLE_WINDOW);
         let mut logged_in_again = false;
         let candidates = loop {
-            let token = self.sso_token(id).await?;
+            let token = self.sso_token(id, Interaction::Ask).await?;
             match fetch(&client, &token, id, &throttle, on_progress).await? {
                 Listed::Items(candidates) => break candidates,
                 Listed::Unauthorized(e) if logged_in_again => return Err(e),

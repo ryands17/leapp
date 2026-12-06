@@ -35,7 +35,9 @@ pub use model::{
     ManagedProfile, NamedProfile, NewIamRoleChained, NewIamUser, NewIntegration, Segment, Session,
     SessionId, SessionKind, SessionStatus, Settings, Workspace,
 };
-pub use refresh::{REFRESH_TICK, RefreshFailure, RefreshReport, SESSION_DURATION};
+pub use refresh::{
+    ExpiredLogin, REFRESH_TICK, RefreshFailure, RefreshReport, SESSION_DURATION, StopReason,
+};
 pub use secrets::{KeychainStore, MemoryStore, SecretStore};
 pub use segments::SaveSegment;
 pub use sessions::{ASSUME_ROLE_DURATION, DEFAULT_ROLE_SESSION_NAME, TOKEN_REUSE_MARGIN};
@@ -82,6 +84,9 @@ struct State {
     /// Bumped by each change that makes a login in flight invalid (missing = 0). A login notes
     /// it at its start and keeps its token only if it is unchanged (F45-D4).
     login_generation: HashMap<IntegrationId, u64>,
+    /// The token expiration of each integration for which `refresh_tick` already listed an
+    /// expired login. In memory only: a restart may list a login again.
+    reported_expiry: HashMap<IntegrationId, jiff::Timestamp>,
 }
 
 impl Leapp {
@@ -98,6 +103,7 @@ impl Leapp {
                 key_generation: HashMap::new(),
                 editing: HashSet::new(),
                 login_generation: HashMap::new(),
+                reported_expiry: HashMap::new(),
             }),
             token_lock: Mutex::new(()),
             logins: Mutex::new(HashMap::new()),
