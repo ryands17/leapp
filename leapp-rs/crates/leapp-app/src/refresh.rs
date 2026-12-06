@@ -14,12 +14,13 @@ use crate::{Bridge, Msg};
 /// Calls `leapp.refresh_tick()` on `rt` every `every`, the first time at once. Each failed
 /// session gives one [`Msg::Failed`]; a report that is not empty also gives [`Msg::Refreshed`].
 /// A tick gives at most one note to `notifier`, built from the whole report. It is posted from
-/// the loop's task: `rune-notify` posts from any thread (the UNUserNotificationCenter is thread
-/// safe and the post needs no UI state), and a note then does not wait for a UI frame.
+/// the tick's own task: `rune-notify` posts from any thread (the UNUserNotificationCenter is
+/// thread safe and the post needs no UI state), and a note then does not wait for a UI frame.
 ///
-/// Each tick runs in its own task: a tick that panics ends only that tick, and the next tick
-/// runs. Abort the returned handle to stop the loop (`on_close` does it). A tick in flight then
-/// runs to its end, under the `closing` rules of core.
+/// Each tick runs in its own task, and that task also handles the report (the note, the
+/// messages). A panic in the refresh, in the notifier or in the report handling ends only that
+/// tick, and the next tick runs. Abort the returned handle to stop the loop (`on_quit` does it).
+/// A tick in flight then runs to its end, under the `closing` rules of core.
 pub fn spawn_refresh_loop(
     leapp: Arc<Leapp>,
     rt: &tokio::runtime::Handle,
@@ -34,9 +35,13 @@ pub fn spawn_refresh_loop(
         interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
-            let leapp = leapp.clone();
-            match ticks.spawn(async move { leapp.refresh_tick().await }).await {
-                Ok(report) => send_report(&bridge, notifier.as_ref(), &report),
+            let (leapp, bridge, notifier) = (leapp.clone(), bridge.clone(), notifier.clone());
+            let tick = ticks.spawn(async move {
+                let report = leapp.refresh_tick().await;
+                send_report(&bridge, notifier.as_ref(), &report);
+            });
+            match tick.await {
+                Ok(()) => {}
                 // This line adds no panic payload: it could hold any value. Rust's default
                 // panic hook still prints the panic message to stderr.
                 Err(e) if e.is_panic() => {
@@ -50,14 +55,15 @@ pub fn spawn_refresh_loop(
 }
 
 fn send_report(bridge: &Bridge, notifier: &dyn Notifier, report: &RefreshReport) {
-    if let Some(note) = notification_for(report) {
-        notifier.post(&note);
-    }
+    // The UI messages go first: a panic in the note or the post must not hide the new state.
     for message in failure_messages(report) {
         bridge.send(Msg::Failed(message));
     }
     if !report.is_empty() {
         bridge.send(Msg::Refreshed);
+    }
+    if let Some(note) = notification_for(report) {
+        notifier.post(&note);
     }
 }
 

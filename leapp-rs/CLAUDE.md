@@ -199,8 +199,9 @@ Run all commands in `leapp-rs/`.
   bad text falls back to the default. Only `tests/logging.rs` sets the subscriber. Never log a
   secret (key, token, device code, MFA code, credentials section); a test scans the log for them.
 - Core has no timer. `main.rs` starts `leapp_app::spawn_refresh_loop` with `REFRESH_TICK` (10 s)
-  after `startup`. Each tick runs in its own task (a panic ends only that tick). `on_quit` aborts
-  the loop. Two errors of one session in one tick go in one toast message, joined with `; `.
+  after `startup`. Each tick runs in its own task, and that task also sends the messages and
+  posts the note (a panic in the refresh or in the notifier ends only that tick). `on_quit`
+  aborts the loop. Two errors of one session in one tick go in one toast message, joined with `; `.
 - The harness `Leapp` uses a `ManualClock` (`h.clock.advance(..)`, in `tests/common`; core's own
   test clock is not exported). `fake-aws` sets token expiry from the real time, so advance 36001 s
   to expire a token. `h.spawn_refresh_loop()` runs the loop with a 10 ms tick.

@@ -3,12 +3,30 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{AppHarness, iam_user, sso_session, synced_my_org};
 use jiff::SignedDuration;
-use leapp_app::notify::Note;
+use leapp_app::notify::{Note, Notifier};
 use leapp_core::{SessionId, SessionStatus};
+
+/// A notifier whose first `post` panics. Later posts are kept.
+#[derive(Default)]
+struct PanicsOnce {
+    calls: AtomicUsize,
+    notes: Mutex<Vec<Note>>,
+}
+
+impl Notifier for PanicsOnce {
+    fn post(&self, note: &Note) {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            panic!("the notifier panics on its first post");
+        }
+        self.notes.lock().unwrap().push(note.clone());
+    }
+}
 
 fn secs(n: i64) -> SignedDuration {
     SignedDuration::from_secs(n)
@@ -232,4 +250,34 @@ fn notification_has_no_secret() {
     let notes = notes_after_more_ticks(&mut h);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_no_secret(&notes);
+}
+
+#[test]
+fn a_panic_in_the_notifier_ends_only_that_tick() {
+    let (mut h, ids) = AppHarness::with_setup(|l| {
+        ["s1", "s2"]
+            .map(|n| l.create_iam_user(iam_user(n, &format!("p-{n}"))).unwrap())
+            .to_vec()
+    });
+    let (first, second) = (ids[0], ids[1]);
+    h.tap(&format!("status-{first}"));
+    h.settle(|ui| status(ui, first) == SessionStatus::Active);
+    h.clock.advance(secs(36001));
+    h.fake
+        .fail_next("GetSessionToken", 403, "ExpiredToken", "Token is old");
+
+    let notifier = Arc::new(PanicsOnce::default());
+    let _refresh = h.spawn_refresh_loop_with(notifier.clone());
+    h.settle(|ui| status(ui, first) == SessionStatus::Inactive);
+    h.settle_with(|_| notifier.calls.load(Ordering::SeqCst) >= 1);
+
+    // The first post panicked. A later tick must still refresh and still post.
+    h.tap(&format!("status-{second}"));
+    h.settle(|ui| status(ui, second) == SessionStatus::Active);
+    h.clock.advance(secs(36001));
+    h.fake
+        .fail_next("GetSessionToken", 403, "ExpiredToken", "Token is old");
+    h.settle(|ui| status(ui, second) == SessionStatus::Inactive);
+    h.settle_with(|_| !notifier.notes.lock().unwrap().is_empty());
+    assert_eq!(notifier.notes.lock().unwrap()[0].title, "s2 stopped");
 }

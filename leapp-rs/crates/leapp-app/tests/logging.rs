@@ -121,7 +121,7 @@ fn log_has_lifecycle_lines_and_no_secret() {
             .all(|(_, id)| status(ui, *id) == SessionStatus::Active)
     });
     refresh.abort();
-    // The child first: stopping a parent stops its children.
+    // The child first, so that no stop meets a Pending row.
     for (_, id) in all.into_iter().rev() {
         h.tap(&format!("status-{id}"));
         h.settle(|ui| status(ui, id) == SessionStatus::Inactive);

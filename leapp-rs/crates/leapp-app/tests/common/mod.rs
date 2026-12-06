@@ -202,12 +202,20 @@ impl AppHarness {
 
     /// Starts the app's refresh loop on the harness's tokio runtime, with a tick of 10 ms.
     pub fn spawn_refresh_loop(&self) -> tokio::task::JoinHandle<()> {
+        self.spawn_refresh_loop_with(self.platform.notifier.clone())
+    }
+
+    /// Like `spawn_refresh_loop`, with a notifier of the test's own.
+    pub fn spawn_refresh_loop_with(
+        &self,
+        notifier: Arc<dyn leapp_app::notify::Notifier>,
+    ) -> tokio::task::JoinHandle<()> {
         leapp_app::spawn_refresh_loop(
             self.leapp.clone(),
             self.tokio.handle(),
             self.bridge.clone(),
             Duration::from_millis(10),
-            self.platform.notifier.clone(),
+            notifier,
         )
     }
 
