@@ -223,6 +223,8 @@ pub struct FlakyStore {
     set_gates: Mutex<Vec<(String, Gate)>>,
     /// The next `get` of this key panics.
     panic_on_get: Mutex<Option<String>>,
+    /// Each `get` of this key fails with `Error::Secret`.
+    failing_get: Mutex<Option<String>>,
 }
 
 impl FlakyStore {
@@ -234,6 +236,11 @@ impl FlakyStore {
     /// The next `get` of `key` panics, one time.
     pub fn panic_on_next_get(&self, key: &str) {
         *self.panic_on_get.lock().unwrap() = Some(key.to_string());
+    }
+
+    /// Each `get` of `key` fails with `Error::Secret`, as a locked keychain does.
+    pub fn fail_get(&self, key: &str) {
+        *self.failing_get.lock().unwrap() = Some(key.to_string());
     }
 
     /// A `get` of a key that starts with `key_prefix` waits until the gate opens.
@@ -311,6 +318,9 @@ impl SecretStore for FlakyStore {
         };
         if armed {
             panic!("the test store panics on a get");
+        }
+        if self.failing_get.lock().unwrap().as_deref() == Some(key) {
+            return Err(Error::Secret("the test store refused the read".into()));
         }
         self.inner.get(key)
     }

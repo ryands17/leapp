@@ -193,10 +193,10 @@ fn the_dialog_title_names_the_integration() {
     assert!(h.has_text("Log in to my-org"));
 }
 
-/// Design 4.2: a refresh of an active SSO session whose token ended logs in again through the
-/// same device-code question.
+/// F8: a refresh of an active SSO session whose token ended never logs in: no dialog, no
+/// browser. The session stops and the user logs in again by starting it.
 #[test]
-fn a_refresh_tick_logs_in_through_the_dialog() {
+fn a_refresh_tick_never_logs_in() {
     let mut h = AppHarness::new();
     add_and_sync(&mut h);
     let sid = sso_session(&h.rt.state, "111111111111", "Admin");
@@ -205,30 +205,11 @@ fn a_refresh_tick_logs_in_through_the_dialog() {
     let opened = h.opener.urls().len();
 
     h.clock.advance(jiff::SignedDuration::from_secs(28_801));
-    h.fake.delay_next("CreateToken", Duration::from_secs(1));
     let refresh = h.spawn_refresh_loop();
-    h.settle_with(|h| h.has("dlg-device-code"));
-    assert_eq!(
-        h.opener.urls().len(),
-        opened + 1,
-        "the login opens the browser"
-    );
-
-    h.settle_with(|h| !h.has("dlg-device-code"));
-    h.settle_with(|h| {
-        std::fs::read_to_string(h.home.path().join(".aws/credentials"))
-            .unwrap_or_default()
-            .contains("ASIASSO0002")
-    });
+    h.settle_with(|h| h.text_of(&format!("status-{sid}")).as_deref() != Some("active"));
     refresh.abort();
-    assert_eq!(
-        h.text_of(&format!("status-{sid}")).as_deref(),
-        Some("active"),
-        "the row stays active"
-    );
-    assert_eq!(
-        h.fake.count("StartDeviceAuthorization"),
-        2,
-        "the tick logged in one time"
-    );
+
+    assert!(!h.has("dlg-device-code"));
+    assert_eq!(h.opener.urls().len(), opened, "no browser");
+    assert_eq!(h.fake.count("StartDeviceAuthorization"), 1);
 }

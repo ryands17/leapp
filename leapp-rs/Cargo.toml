@@ -10,6 +10,7 @@ publish = false
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "3d4e2dfcecb71890f7f4d6167e82fe6db9dbb695" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "3d4e2dfcecb71890f7f4d6167e82fe6db9dbb695" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "3d4e2dfcecb71890f7f4d6167e82fe6db9dbb695" }
 tokio = { version = "1", features = ["full"] }
 aws-config = { version = "1", default-features = false, features = ["behavior-version-latest", "rustls", "rt-tokio"] }
 aws-sdk-sts = { version = "1", default-features = false, features = ["rustls", "rt-tokio", "behavior-version-latest"] }
@@ -24,6 +25,11 @@ uuid = { version = "1", features = ["v4", "serde"] }
 thiserror = "2"
 async-trait = "0.1"
 tempfile = "3"
+tray-icon = { version = "0.21", default-features = false }
+png = "0.17"
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "std", "ansi"] }
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "3d4e2dfcecb71890f7f4d6167e82fe6db9dbb695" }

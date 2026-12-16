@@ -150,21 +150,21 @@ fn the_loop_runs_again_after_a_tick_panics() {
 }
 
 #[test]
-fn closing_the_window_stops_the_loop() {
+fn quitting_stops_the_loop() {
     let (mut h, _) = with_active_session();
     let refresh = h.spawn_refresh_loop();
     h.rt.state.set_refresh_loop(refresh.abort_handle());
 
-    h.rt.update(leapp_app::on_close);
+    h.rt.update(leapp_app::on_quit);
 
     let ended = h
         .block_on(async { tokio::time::timeout(Duration::from_secs(2), refresh).await })
-        .expect("the loop ends after on_close");
+        .expect("the loop ends after on_quit");
     assert!(ended.expect_err("the loop is stopped").is_cancelled());
 }
 
 #[test]
-fn a_refresh_mfa_question_shows_over_the_create_dialog() {
+fn a_refresh_that_needs_mfa_stops_the_session_and_keeps_the_create_dialog() {
     let (mut h, id) =
         AppHarness::with_setup(|l| l.create_iam_user(mfa_iam_user("dev", "default")).unwrap());
     h.tap(&format!("status-{id}"));
@@ -181,29 +181,11 @@ fn a_refresh_mfa_question_shows_over_the_create_dialog() {
 
     h.clock.advance(PAST_THE_TOKEN);
     let _refresh = h.spawn_refresh_loop();
-    h.settle(|ui| ui.pending_mfa().is_some());
-    assert!(h.has("dlg-mfa"));
-    assert!(h.has("dlg-iam-user"), "the Create dialog stays open");
-    h.wait_for_arming();
-
-    // The keys go to the MFA field, not to the Create field that had the focus.
-    h.type_text("654321");
-    assert_eq!(h.rt.state.create_form().name(), "half");
-    assert!(!h.is_disabled("btn-mfa-submit"));
-    // The tap reaches the MFA dialog: it is on top.
-    h.tap("btn-mfa-submit");
-    h.settle_with(|h| credentials(h).contains("fake-token-2"));
-
-    let requests = h.fake.requests();
-    let last = requests
-        .iter()
-        .rfind(|r| r.action == "GetSessionToken")
-        .unwrap();
-    assert_eq!(
-        last.params.get("TokenCode").map(String::as_str),
-        Some("654321")
-    );
+    // A refresh never asks (F8): it stops the session and shows no MFA question.
+    h.settle(|ui| status(ui, id) == SessionStatus::Inactive);
     assert!(!h.has("dlg-mfa"));
-    assert!(h.has("dlg-iam-user"));
+    assert!(h.rt.state.pending_mfa().is_none());
+    assert!(h.has("dlg-iam-user"), "the Create dialog stays open");
+    assert_eq!(h.fake.count("GetSessionToken"), 1);
     assert_eq!(h.rt.state.create_form().name(), "half");
 }

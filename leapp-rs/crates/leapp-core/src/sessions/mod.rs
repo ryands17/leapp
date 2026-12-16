@@ -10,6 +10,15 @@ pub use chained::{ASSUME_ROLE_DURATION, DEFAULT_ROLE_SESSION_NAME};
 use iam_user::Issued;
 pub use iam_user::TOKEN_REUSE_MARGIN;
 
+/// Whether an action may ask the user a question that the user did not start (an MFA code, an
+/// SSO login). A start asks (`Ask`); a refresh never does (`Never`): it returns
+/// `Error::MfaNeeded` or `Error::SsoLoginNeeded` and the session stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Interaction {
+    Ask,
+    Never,
+}
+
 use std::collections::HashSet;
 use std::sync::Mutex;
 
@@ -32,6 +41,27 @@ impl Leapp {
     /// it from a task that may block (the UI calls it from its tokio bridge, not the render
     /// thread).
     pub async fn start(&self, id: SessionId) -> Result<()> {
+        let result = self.start_session(id).await;
+        let name = self.session_name(id);
+        match &result {
+            Ok(()) => tracing::info!(session_id = %id, session = %name, "session started"),
+            Err(e) => {
+                tracing::warn!(session_id = %id, session = %name, error = %e, "session start failed");
+            }
+        }
+        result
+    }
+
+    /// The name of a session for a log line; `?` if the session is gone.
+    pub(crate) fn session_name(&self, id: SessionId) -> String {
+        let state = self.state.lock().unwrap();
+        state
+            .ws
+            .session(id)
+            .map_or_else(|| "?".to_string(), |s| s.name.clone())
+    }
+
+    async fn start_session(&self, id: SessionId) -> Result<()> {
         let (profile_id, profile, to_stop, consent_carried) = {
             let state = self.state.lock().unwrap();
             if state.closing {
@@ -82,7 +112,13 @@ impl Leapp {
         let pending = PendingGuard::arm(&self.state, id);
 
         let result = self
-            .activate_and_store_account(id, &profile, consent_carried, key_generation)
+            .activate_and_store_account(
+                id,
+                &profile,
+                consent_carried,
+                key_generation,
+                Interaction::Ask,
+            )
             .await;
         if result.is_err() {
             let mut state = self.state.lock().unwrap();
@@ -130,7 +166,7 @@ impl Leapp {
         let pending = PendingGuard::arm(&self.state, id);
 
         let refresh = match self
-            .activate_and_store_account(id, &profile, false, key_generation)
+            .activate_and_store_account(id, &profile, false, key_generation, Interaction::Never)
             .await
         {
             Ok(()) => Refresh::Done,
@@ -171,8 +207,11 @@ impl Leapp {
         profile: &str,
         consent_carried: bool,
         key_generation: u64,
+        interaction: Interaction,
     ) -> Result<()> {
-        let fresh = self.activate(id, profile, consent_carried).await?;
+        let fresh = self
+            .activate(id, profile, consent_carried, interaction)
+            .await?;
         // Only an activation that called `GetSessionToken` gets here with credentials, and only
         // while the session has no account.
         if let Some(temp) = fresh
@@ -202,7 +241,24 @@ impl Leapp {
     /// This function does blocking file and keychain I/O. Call it from a task that may block (the
     /// UI calls it from its tokio bridge, not the render thread).
     pub async fn stop(&self, id: SessionId) -> Result<()> {
-        self.release(id, false)
+        let was_active = self
+            .state
+            .lock()
+            .unwrap()
+            .ws
+            .session(id)
+            .is_some_and(|s| s.status == SessionStatus::Active);
+        let result = self.release(id, false);
+        if was_active {
+            let name = self.session_name(id);
+            match &result {
+                Ok(()) => tracing::info!(session_id = %id, session = %name, "session stopped"),
+                Err(e) => {
+                    tracing::warn!(session_id = %id, session = %name, error = %e, "session stopped with an error");
+                }
+            }
+        }
+        result
     }
 
     /// The body of `stop`. With `owner_pending`, the caller set the session `Pending` itself (a
@@ -291,9 +347,13 @@ impl Leapp {
     /// With `closing`, sets the closing flag under the lock first, so no start can write after
     /// the cleanup.
     ///
-    /// The backups are read without the lock. A managed entry that changed meanwhile is skipped;
-    /// the next `startup` cleans it. If a backup is missing, the cleanup completes and then
-    /// returns `Error::BackupMissing` for the first such profile.
+    /// Each profile is released on its own. The backups are read without the lock. A profile
+    /// whose backup cannot be read or whose section cannot be put back is skipped and logged at
+    /// `error`: it stays managed (and its sessions keep their status), so the next `startup`
+    /// tries it again. A managed entry that changed meanwhile is skipped the same way, without an
+    /// error. The other profiles are released and saved, and then the first error is returned: an
+    /// `Error::BackupMissing` (the cleanup of that profile did complete) or the error of a skipped
+    /// profile.
     fn clean_all(&self, closing: bool) -> Result<()> {
         let seen: Vec<(String, ManagedProfile)> = {
             let mut state = self.state.lock().unwrap();
@@ -307,10 +367,18 @@ impl Leapp {
                 .map(|(profile, m)| (profile.clone(), m.clone()))
                 .collect()
         };
+        let mut first_error: Option<Error> = None;
+        let mut skipped: HashSet<String> = HashSet::new();
         let mut backups = Vec::with_capacity(seen.len());
         for (profile, entry) in seen {
-            let backup = self.read_backup(&profile, Some(&entry), entry.session_id)?;
-            backups.push((profile, entry, backup));
+            match self.read_backup(&profile, Some(&entry), entry.session_id) {
+                Ok(backup) => backups.push((profile, entry, backup)),
+                Err(e) => {
+                    tracing::error!(profile = %profile, error = %e, "cleanup skips a profile: cannot read its backup");
+                    skipped.insert(profile);
+                    first_error.get_or_insert(e);
+                }
+            }
         }
 
         let mut state = self.state.lock().unwrap();
@@ -324,17 +392,30 @@ impl Leapp {
             match release_profile(&mut next, &file, &profile, entry.session_id, backup) {
                 Ok(r) => released.push(r),
                 Err(e) => {
-                    rollback_all(&file, &released);
-                    return Err(e);
+                    tracing::error!(profile = %profile, error = %e, "cleanup skips a profile: cannot put its section back");
+                    skipped.insert(profile);
+                    first_error.get_or_insert(e);
                 }
             }
         }
+        // A skipped profile keeps its managed entry, and its credentials are still in the file:
+        // its sessions keep their status.
+        let kept: HashSet<SessionId> = skipped
+            .iter()
+            .filter_map(|p| next.managed_profiles.get(p).map(|m| m.session_id))
+            .collect();
         for s in &mut next.sessions {
+            if kept.contains(&s.id) {
+                continue;
+            }
             s.status = SessionStatus::Inactive;
             s.start_time = None;
         }
+        // A save that fails undoes the files of this cleanup: the workspace on disk still
+        // lists the profiles as managed.
         if let Err(e) = store::save(&self.workspace_path, &next) {
             rollback_all(&file, &released);
+            tracing::error!(error = %e, "cleanup could not save the workspace");
             return Err(e);
         }
         state.ws = next;
@@ -345,6 +426,20 @@ impl Leapp {
         drop(state);
         for r in &released {
             r.finish(self.config.secrets.as_ref());
+        }
+        tracing::info!(
+            released = released.len(),
+            skipped = skipped.len(),
+            closing,
+            "cleanup finished"
+        );
+        for r in &released {
+            if r.backup_missing {
+                tracing::error!(profile = %r.profile, "the saved copy of the profile is missing; its own section was removed");
+            }
+        }
+        if let Some(e) = first_error {
+            return Err(e);
         }
         match released.into_iter().find(|r| r.backup_missing) {
             Some(r) => Err(Error::BackupMissing(r.profile)),
@@ -364,6 +459,7 @@ impl Leapp {
         id: SessionId,
         profile: &str,
         consent_carried: bool,
+        interaction: Interaction,
     ) -> Result<Option<SectionBody>> {
         let (session, existing) = {
             let state = self.state.lock().unwrap();
@@ -420,7 +516,15 @@ impl Leapp {
         }
 
         match self
-            .write_active(id, profile, &session, &file, had_original, managed_already)
+            .write_active(
+                id,
+                profile,
+                &session,
+                &file,
+                had_original,
+                managed_already,
+                interaction,
+            )
             .await
         {
             Ok(fresh) => Ok(fresh),
@@ -430,7 +534,10 @@ impl Leapp {
                 if fate == BackupFate::Delete
                     && let Some(key) = new_backup
                 {
-                    let _ = secrets.delete(&key);
+                    crate::warn_dropped(
+                        "delete the backup of a failed start",
+                        secrets.delete(&key),
+                    );
                 }
                 Err(e)
             }
@@ -440,6 +547,7 @@ impl Leapp {
     /// Write-ahead order: the managed entry is saved before the file is written, so a crash
     /// after the file write still lets `startup` put the user's section back from the backup.
     /// On error, the second value says if the caller may delete the backup.
+    #[allow(clippy::too_many_arguments)] // one call site; a struct would only rename them
     async fn write_active(
         &self,
         id: SessionId,
@@ -448,13 +556,14 @@ impl Leapp {
         file: &CredentialsFile,
         had_original: bool,
         managed_already: bool,
+        interaction: Interaction,
     ) -> std::result::Result<Option<SectionBody>, (Error, BackupFate)> {
         let Issued {
             body,
             expiration,
             fresh,
         } = self
-            .session_credentials(session, &mut Vec::new())
+            .session_credentials(session, &mut Vec::new(), interaction)
             .await
             .map_err(|e| (e, BackupFate::Delete))?;
 
@@ -548,7 +657,10 @@ impl Released {
     /// so an error here is dropped; the backup is kept, because `finish` runs only after a save.
     fn rollback(&self, file: &CredentialsFile) {
         if self.changed {
-            let _ = restore(file, &self.profile, self.previous_section.as_deref());
+            crate::warn_dropped(
+                "put the section back after a failed save",
+                restore(file, &self.profile, self.previous_section.as_deref()),
+            );
         }
     }
 
@@ -557,7 +669,10 @@ impl Released {
     /// user's section, and else returns `Error::BackupConflict`.
     fn finish(&self, secrets: &dyn SecretStore) {
         if let Some(key) = &self.backup_key {
-            let _ = secrets.delete(key);
+            crate::warn_dropped(
+                "delete the backup of a released profile",
+                secrets.delete(key),
+            );
         }
     }
 }

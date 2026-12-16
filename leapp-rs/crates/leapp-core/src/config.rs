@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -46,9 +46,13 @@ impl Sleeper for TokioSleeper {
     }
 }
 
-/// Opens a URL in the browser of the user (F45-D7).
+/// Opens a URL in the browser of the user (F45-D7), or a folder in the file manager.
 pub trait Opener: Send + Sync {
+    /// Opens an `https://` URL. It is for URLs that come from outside (AWS SSO), so it must
+    /// refuse every other scheme.
     fn open_url(&self, url: &str) -> Result<()>;
+    /// Opens the folder `path` in the file manager. It fails if `path` is not a folder.
+    fn open_dir(&self, path: &Path) -> Result<()>;
 }
 
 /// Records each URL and opens nothing. It is the default of `Config::new`, so that no test and
@@ -56,12 +60,18 @@ pub trait Opener: Send + Sync {
 #[derive(Default)]
 pub struct RecordingOpener {
     urls: Mutex<Vec<String>>,
+    dirs: Mutex<Vec<PathBuf>>,
 }
 
 impl RecordingOpener {
     /// The URLs so far, oldest first.
     pub fn urls(&self) -> Vec<String> {
         self.urls.lock().unwrap().clone()
+    }
+
+    /// The folders so far, oldest first.
+    pub fn dirs(&self) -> Vec<PathBuf> {
+        self.dirs.lock().unwrap().clone()
     }
 }
 
@@ -70,11 +80,29 @@ impl Opener for RecordingOpener {
         self.urls.lock().unwrap().push(url.to_string());
         Ok(())
     }
+
+    fn open_dir(&self, path: &Path) -> Result<()> {
+        self.dirs.lock().unwrap().push(path.to_path_buf());
+        Ok(())
+    }
 }
 
-/// Opens a URL with the macOS `open` command. It refuses a URL that does not start with
-/// `https://`.
+/// Opens a URL or a folder with the macOS `open` command. `open_url` refuses a URL that does
+/// not start with `https://`: AWS gives the SSO URL, and `open` would start a local app or
+/// script for a `file://` URL.
 pub struct SystemOpener;
+
+impl SystemOpener {
+    fn run_open(arg: &std::ffi::OsStr) -> Result<()> {
+        let status = std::process::Command::new("open").arg(arg).status()?;
+        if !status.success() {
+            return Err(Error::Io(std::io::Error::other(format!(
+                "the open command failed ({status})"
+            ))));
+        }
+        Ok(())
+    }
+}
 
 impl Opener for SystemOpener {
     fn open_url(&self, url: &str) -> Result<()> {
@@ -83,13 +111,17 @@ impl Opener for SystemOpener {
                 "Leapp RS opens only URLs that start with https://",
             )));
         }
-        let status = std::process::Command::new("open").arg(url).status()?;
-        if !status.success() {
+        Self::run_open(url.as_ref())
+    }
+
+    fn open_dir(&self, path: &Path) -> Result<()> {
+        if !path.is_dir() {
             return Err(Error::Io(std::io::Error::other(format!(
-                "the open command failed ({status})"
+                "{} is not a folder",
+                path.display()
             ))));
         }
-        Ok(())
+        Self::run_open(path.as_os_str())
     }
 }
 
@@ -146,5 +178,29 @@ impl Config {
             opener: Arc::new(RecordingOpener::default()),
             sleeper: Arc::new(TokioSleeper),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_opener_opens_only_https_urls() {
+        // These fail before `open` runs, so no app or script starts.
+        for url in [
+            "file:///System/Applications/Calculator.app",
+            "http://example.com",
+            "x-apple.systempreferences:",
+        ] {
+            assert!(SystemOpener.open_url(url).is_err(), "{url} must be refused");
+        }
+    }
+
+    #[test]
+    fn system_opener_opens_only_folders() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert!(SystemOpener.open_dir(file.path()).is_err());
+        assert!(SystemOpener.open_dir(Path::new("/no/such/folder")).is_err());
     }
 }

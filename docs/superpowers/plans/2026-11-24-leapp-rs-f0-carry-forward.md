@@ -242,19 +242,43 @@ Task 7 (docs and scenes):
 
 ## F8 (menu bar, notifications, logging)
 
-- Logging for dropped secondary errors (ruling R8), e.g. a failed backup delete after save.
+Closed in F8 (2026-12-06):
+- DONE: Logging for dropped secondary errors (ruling R8). The app writes a daily log file
+  (`~/.leapp-rs/logs`); core logs with `tracing`.
+- DONE: A keychain prompt during `shutdown` at quit no longer leaves a frozen window: `on_quit`
+  hides the window first. (The cleanup still runs with `block_on` on the UI thread.)
+- DONE: `clean_all` is best-effort per profile. A profile that fails is skipped and logged; the
+  other profiles are cleaned.
+- DONE: One MFA question no longer blocks the refresh tick. A refresh never asks
+  (`Interaction::Never`): an MFA session stops with a reason and a notification.
+- DONE: An AWS SSO login in a refresh tick (a 401 on a refresh or a chained parent) no longer
+  waits for the browser. The session stops, and one notification tells the user to log in.
+
+Open:
 - `Leapp::open` failure writes to stderr only. A Finder launch shows nothing.
-- A keychain prompt during `shutdown` at quit freezes the window (`on_close` uses `block_on` on
-  the UI thread).
-- `clean_all` is all-or-nothing. One keychain error at quit cleans no profile. Consider best-effort
-  cleanup per profile, and show the error before quit.
 - `Error::Io` has no path, so the toast can omit the file name.
 - AWS error text in the toast can be long and technical.
-- One MFA question blocks the whole refresh tick: the other due sessions are not refreshed until
-  the user answers. For F8 or F3: refresh the MFA sessions last, or give the question a timeout.
-- The same for an AWS SSO login in a refresh tick: a refresh or a chained parent that gets a 401
-  logs in again (F45-D9), and the tick waits for the browser login (up to its device-code expiry).
-  Fix it together with the MFA item.
+- Tray: a stale click on a `●` item after a refresh stopped the session starts it again. The
+  tray has no test that the window stays visible after Cancel of an MFA question, and none for the
+  device-code and overwrite "show window" paths. The integration submenu sorts by name and does
+  not group a chained session under its parent. The tray icons are placeholders. The click
+  handler uses a poisonable `lock().unwrap()`. `Platform` and `Recorders` have no `Debug`.
+- Refresh and notes: `expired_logins` ignores an active chained session under an SSO parent of
+  that integration. `reported_expiry` is never pruned when an integration is deleted. A
+  `StopReason::Other` text that ends in "." gives ".." in the note. A second failure of an
+  already reported session still enters the note. `notifier.post` runs outside the per-tick panic
+  isolation. No test for the "N SSO logins expired" text, for `already_reported: false` on a plain
+  expiry, or for `Never` through a chained session. Two checks for "no second note" wait 200 ms of
+  real time and can be weak on a slow machine.
+- Settings and launch: the Dock icon may flash at a login launch before the window starts closed
+  (not verified). Minors 4 to 12 of `task-5-review.md` stay open.
+- Logs: a bad `LEAPP_RS_LOG` text falls back to the default without a message. `stop()` has a
+  small time-of-check race on `was_active` (the log line only). A session skipped at startup keeps
+  its Active status. In the log test, a stop on a parent first leaves the parent Active while its
+  child stops (the test stops the child first). The owner stopped a parent first in the real app
+  and it worked, so this is likely test timing.
+- Dev bundle: `security import -P` puts the random password of the PKCS12 file in the argument
+  list for a short time. `codesign` may ask for key access (no key partition list is set).
 
 ## F9 (packaging, hardening)
 
@@ -297,7 +321,7 @@ Task 7 (docs and scenes):
 | R5 | Every task review also runs rust-review | Longer reviews |
 | R6 | `stop` on a `Pending` session returns `ProfilePending` and changes nothing | One more UI error path |
 | R7 | Blocking I/O in async fns is documented, not moved to `spawn_blocking` | A keychain prompt blocks one tokio worker |
-| R8 | Logging of dropped errors waits for F8 | Harder diagnosis |
+| R8 | Logging of dropped errors waits for F8 (done in F8 Task 6) | Harder diagnosis |
 | R9 | New `Error::BackupConflict`; a stale backup equal to the file section is reused | One more variant |
 | R10 | The eye toggle on the secret field waits for F1 | Small UI addition later |
 | R11 | Overwrite questions are queued and shown one at a time; never an implicit "no" | Small UI state change |

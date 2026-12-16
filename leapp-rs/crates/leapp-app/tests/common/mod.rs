@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use fake_aws::{FakeAccount, FakeAws};
 use jiff::Timestamp;
+use leapp_app::platform::{Platform, Recorders};
+use leapp_app::tray::TrayAction;
 use leapp_app::{Bridge, Msg, Ui, UiPrompter};
 use leapp_core::{
     Clock, Config, Error, IntegrationId, Leapp, MemoryStore, NewIamUser, NewIntegration,
@@ -37,6 +39,9 @@ pub struct AppHarness {
     pub opener: Arc<RecordingOpener>,
     /// A clone of the Ui's bridge, so tests can send messages.
     pub bridge: Bridge,
+    /// The recording fakes of the window and the tray icon (never the real ones).
+    pub recorders: Recorders,
+    platform: Platform,
     pub rt: Runtime<Ui>,
     /// The clipboard of `rt`: in memory, never the OS clipboard.
     clipboard: MemoryClipboard,
@@ -66,7 +71,13 @@ impl AppHarness {
         let leapp = Arc::new(Leapp::open(config).unwrap());
         let out = before(&leapp);
 
-        let ui = Ui::new(leapp.clone(), tokio.handle().clone(), bridge.clone());
+        let (platform, recorders) = Platform::recording();
+        let ui = Ui::new(
+            leapp.clone(),
+            tokio.handle().clone(),
+            bridge.clone(),
+            platform.clone(),
+        );
         let mut rt = Runtime::new(ui, leapp_app::view, SIZE, Env::new(false, 1.0));
         rt.poll = Some(leapp_app::poll);
         rt.on_key = Some(leapp_app::on_key);
@@ -81,6 +92,8 @@ impl AppHarness {
             clock,
             opener,
             bridge,
+            recorders,
+            platform,
             rt,
             clipboard,
             tokio,
@@ -120,6 +133,8 @@ impl AppHarness {
             clock,
             opener,
             bridge,
+            recorders,
+            platform,
             rt,
             clipboard,
             tokio,
@@ -128,7 +143,12 @@ impl AppHarness {
         drop(leapp);
         let config = Self::config(&home, &fake, &store, &bridge, &clock, &opener);
         let leapp = Arc::new(Leapp::open(config).unwrap());
-        let ui = Ui::new(leapp.clone(), tokio.handle().clone(), bridge.clone());
+        let ui = Ui::new(
+            leapp.clone(),
+            tokio.handle().clone(),
+            bridge.clone(),
+            platform.clone(),
+        );
         let mut rt = Runtime::new(ui, leapp_app::view, SIZE, Env::new(false, 1.0));
         rt.poll = Some(leapp_app::poll);
         rt.on_key = Some(leapp_app::on_key);
@@ -142,12 +162,21 @@ impl AppHarness {
             clock,
             opener,
             bridge,
+            recorders,
+            platform,
             rt,
             clipboard,
             tokio,
         };
         h.frames(1);
         h
+    }
+
+    /// A click on the tray menu: sends `Msg::Tray(action)` through the bridge, as the real tray
+    /// does, and runs two frames.
+    pub fn tap_tray(&mut self, action: TrayAction) {
+        self.bridge.send(Msg::Tray(action));
+        self.frames(2);
     }
 
     /// Runs `f` to the end on the harness's tokio runtime.
@@ -173,11 +202,20 @@ impl AppHarness {
 
     /// Starts the app's refresh loop on the harness's tokio runtime, with a tick of 10 ms.
     pub fn spawn_refresh_loop(&self) -> tokio::task::JoinHandle<()> {
+        self.spawn_refresh_loop_with(self.platform.notifier.clone())
+    }
+
+    /// Like `spawn_refresh_loop`, with a notifier of the test's own.
+    pub fn spawn_refresh_loop_with(
+        &self,
+        notifier: Arc<dyn leapp_app::notify::Notifier>,
+    ) -> tokio::task::JoinHandle<()> {
         leapp_app::spawn_refresh_loop(
             self.leapp.clone(),
             self.tokio.handle(),
             self.bridge.clone(),
             Duration::from_millis(10),
+            notifier,
         )
     }
 

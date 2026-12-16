@@ -10,12 +10,16 @@ Run all commands in `leapp-rs/`.
 - Lint: `cargo clippy --workspace --all-targets -- -D warnings`
 - Format check: `cargo fmt --check`
 - Run the app: `cargo run -p leapp-app`. It uses the real home folder, the real keychain
-  (service `leapp-rs`) and real AWS. Close the window or press Cmd+Q to quit and clean up.
+  (service `leapp-rs`) and real AWS. Close the window to hide it (the app stays in the menu bar).
+  Press Cmd+Q or choose Quit in the menu bar menu to quit and clean up. Notifications and start at
+  login do not work here (no bundle): use the dev bundle.
+- Dev bundle (owner only: it writes to the real keychain): `scripts/dev-bundle.sh`, then
+  `open "target/Leapp RS.dev.app"`. See the gotcha "Dev bundle".
 - Headless snapshots (no window, no real home, no keychain):
   `cargo run -p leapp-app -- --snap target/shots/main-empty.png`, add `--scene one-session`,
   `--scene create-dialog`, `create-dialog-region`, `create-dialog-profile`, `settings-profiles`,
   `chained-dialog`, `choose-type`, `integration-dialog`, `device-code`, `sso-sessions`,
-  `set-region-all`, `search`, `filter-menu` or `segments` for other states (`--list-scenes` lists them). Scenes are in `SCENES` in
+  `set-region-all`, `search`, `filter-menu`, `settings-about` or `segments` for other states (`--list-scenes` lists them). Scenes are in `SCENES` in
   `crates/leapp-app/src/lib.rs`. A scene needs no AWS: `sso-sessions` and `set-region-all` put
   the online state and the 4 SSO rows only in the workspace copy of the UI (core has no call that
   adds SSO sessions without a sync).
@@ -129,6 +133,15 @@ Run all commands in `leapp-rs/`.
   `fld-segment-name`, `err-segment-name`, `btn-save-segment-ok`, `btn-save-segment-cancel`;
   `dlg-replace-segment` (`Dialog` key `dlg-repl-seg`), `btn-replace-segment`,
   `btn-replace-segment-cancel`. Both ask for a confirm arming like the other questions.
+- F8 keys. Tray model ids (`tray::build_menu`; tests read `TrayMenu`, not the real icon):
+  `tray-session-<id>` (an item: `●` active, `○` not; it is disabled while the session is Pending),
+  `tray-all` (the `All Sessions` submenu), `tray-integration-<id>` (a submenu inside `tray-all`),
+  `tray-open`, `tray-settings`, `tray-quit`. Main window: `btn-settings` (opens Settings),
+  `toast-error`. Settings: `dlg-settings`, `tab-general`, `tab-profiles`, `tab-about`,
+  `sel-theme` (a `Combobox`: trigger `sel-theme-value-trigger`, options
+  `sel-theme-option-system|light|dark`), `err-color-theme`, `chk-start-at-login`,
+  `err-start-at-login`. About tab: `txt-version`, `txt-logs-path`, `btn-open-logs`. Scene
+  `settings-about` shows the About tab.
 - Core `change_sessions(ids, change)` (`sessions/change.rs`) is the one path for a change of many
   sessions (region, profile, rename or delete of a profile). It reserves the sessions with
   `Editing` (`sessions/edit.rs`) so that no start or refresh runs on them, stops the `Active` ones,
@@ -148,17 +161,53 @@ Run all commands in `leapp-rs/`.
 - Headless runs (`rune::is_headless()`: `--snap`, `--tree`, `--script`, `--list-scenes`, `--frames`, ...)
   use a `tempfile::TempDir` home and a `MemoryStore`, so they never touch `~/.aws` or the keychain.
   `main.rs` keeps the `TempDir` alive for the whole run.
-- Rune runs `App::on_close` for the close button, Cmd+Q and the Dock quit, so `leapp_app::on_close`
-  calls `Leapp::shutdown` for all of them (`block_on` on the UI thread). `on_quit` is not used.
+- The app is a menu bar app (`keep_running`). `leapp_app::on_close` only hides the window and the
+  Dock icon (`Platform.window.hide()`). Cmd+Q, the Dock quit and the tray Quit run
+  `leapp_app::on_quit` (the tray Quit calls `tx.quit()`, which runs it a second time: the
+  `shut_down` flag makes it run one time). `on_quit` hides the window first, aborts the refresh
+  loop, drops open questions, runs `Leapp::shutdown` (`block_on` on the UI thread; it cleans each
+  profile on its own) and calls `logging::flush()` last: Rune ends the process with `_exit`, so
+  no destructor runs and the log guard would never write its last lines.
+- `Platform { window, tray, notifier, login_item }` (`platform.rs`) holds the OS seams of `Ui`.
+  `Platform::recording()` gives fakes and `Recorders` (`RecordingWindow`, `RecordingTray`,
+  `RecordingNotifier`, `RecordingLoginItem`) that tests read. The Mac impls are in
+  `platform/mac.rs`: `MacWindow`, `MacTray` (`tray-icon`, made in `setup`; menu clicks reach `Ui`
+  as `Msg::Tray`; it skips a menu equal to the last one, so a refresh does not close an open
+  menu), `MacNotifier`, `MacLoginItem`. Tests and headless runs never use them.
+- Launch. A real run starts with `App::windowless()`. A normal launch opens the window. A login
+  launch (`observe_login_launch` reads `NSAppleEventManager currentAppleEvent`: `oapp` event and
+  `keyAEPropData == lgit`, as in the hex project) keeps it hidden, with no Dock icon. Start at
+  login uses `SMAppService` (`objc2-service-management`) and runs off the UI thread. The system
+  holds the value (`workspace.json` does not). `RequiresApproval` shows a note in Settings.
+- Notifications (`rune-notify`, `notify.rs`) are silent. They work only inside a `.app` bundle
+  (`rune_notify::available()` is false from `cargo run`: the post only logs a warning). One
+  refresh tick gives at most one note. A click on a note opens the window.
+- Refresh never asks. The refresh loop runs with `Interaction::Never`: an IAM User session with
+  MFA, or an SSO session whose login expired, stops with a `StopReason` (`MfaNeeded`,
+  `SsoLoginExpired`, `Other`) in `RefreshReport`, and the app posts a note. It opens no dialog and
+  no browser. The user starts the session again. An expired login gets one note for each expiry
+  (`already_reported`).
+- Dev bundle. `scripts/dev-bundle.sh` (run it from `leapp-rs/`; it is idempotent) builds a release
+  binary into `target/Leapp RS.dev.app` (id `com.leapp-rs.dev`) and signs it with the
+  self-signed certificate `Leapp RS Local Signing`. The first run makes that certificate in the
+  login keychain with `/usr/bin/openssl` (not the Homebrew one: its PKCS12 format does not import)
+  and trusts it for code signing (macOS asks for the login password). Notifications and start at
+  login need this bundle. Never run it from a test.
+- Logs. A real run (not headless, not a test) writes `~/.leapp-rs/logs/leapp-rs.log.<YYYY-MM-DD>`
+  (one file each day, the last 7 kept). The default filter is `info,aws_smithy_runtime=error`.
+  `LEAPP_RS_LOG` replaces it with `EnvFilter` text (for example `debug` or `leapp_core=debug`); a
+  bad text falls back to the default. Only `tests/logging.rs` sets the subscriber. Never log a
+  secret (key, token, device code, MFA code, credentials section); a test scans the log for them.
 - Core has no timer. `main.rs` starts `leapp_app::spawn_refresh_loop` with `REFRESH_TICK` (10 s)
-  after `startup`. Each tick runs in its own task (a panic ends only that tick). `on_close` aborts
-  the loop. Two errors of one session in one tick go in one toast message, joined with `; `.
+  after `startup`. Each tick runs in its own task, and that task also sends the messages and
+  posts the note (a panic in the refresh or in the notifier ends only that tick). `on_quit`
+  aborts the loop. Two errors of one session in one tick go in one toast message, joined with `; `.
 - The harness `Leapp` uses a `ManualClock` (`h.clock.advance(..)`, in `tests/common`; core's own
   test clock is not exported). `fake-aws` sets token expiry from the real time, so advance 36001 s
   to expire a token. `h.spawn_refresh_loop()` runs the loop with a 10 ms tick.
-- If the keychain asks for a password at every build, the debug binary has a new signature each time.
-  Sign it with an Apple Development certificate:
-  `codesign -s "Apple Development: <name>" target/debug/leapp-app` (run it after each build).
+- If the keychain asks for a password at every build, the debug binary has a new signature each
+  time. `cargo run` is unsigned, so this is normal there. Use the dev bundle (signed with
+  `Leapp RS Local Signing`) for a run where the keychain must stay quiet.
 - Never write the keychain while the core `state` lock is held: a keychain write can wait for a
   macOS prompt, and the UI reads the workspace through that lock. If a check of the state and a
   keychain write must be one step, hold `Leapp::token_lock` (take it before `state`, never while

@@ -52,10 +52,13 @@ impl KeyChange {
     fn undo(&self, secrets: &dyn SecretStore, keys: &KeyNames) {
         let touched = Self::names(keys).into_iter().zip(&self.new).zip(&self.old);
         for ((name, _), value) in touched.filter(|((_, new), _)| new.is_some()) {
-            let _ = match value {
-                Some(v) => secrets.set(name, v),
-                None => secrets.delete(name),
-            };
+            crate::warn_dropped(
+                "put an old key back after a failed edit",
+                match value {
+                    Some(v) => secrets.set(name, v),
+                    None => secrets.delete(name),
+                },
+            );
         }
     }
 }
@@ -225,7 +228,10 @@ impl Leapp {
         saved?;
         // The expiration is cleared, so a token that this delete misses is not reused.
         if keys_changed || mfa_changed {
-            let _ = secrets.delete(&names.token);
+            crate::warn_dropped(
+                "delete the old token of an edited session",
+                secrets.delete(&names.token),
+            );
         }
 
         // The edit is saved or undone; the restart below is a normal start.
@@ -338,7 +344,7 @@ impl Leapp {
         for user in users {
             let names = KeyNames::of(user);
             for key in [names.access_key_id, names.secret_access_key, names.token] {
-                let _ = secrets.delete(&key);
+                crate::warn_dropped("delete a key of a deleted session", secrets.delete(&key));
             }
         }
         drop(reservation);

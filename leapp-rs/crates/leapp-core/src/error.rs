@@ -85,6 +85,12 @@ pub enum Error {
     BackupMissing(String),
     #[error("Missing Multi Factor Authentication code")]
     MfaCancelled,
+    /// A refresh needs a login of this integration and never asks the user.
+    #[error("AWS SSO login needed")]
+    SsoLoginNeeded(Uuid),
+    /// A refresh needs an MFA code and never asks the user.
+    #[error("MFA code needed")]
+    MfaNeeded,
     #[error("AWS SSO login cancelled")]
     SsoLoginCancelled,
     #[error("AWS SSO login timed out. Log in again.")]

@@ -13,6 +13,7 @@ use crate::aws_files::SectionBody;
 use crate::error::{Error, Result, aws_message};
 use crate::model::{Session, SessionId, SessionKind};
 use crate::regions::DEFAULT_REGION;
+use crate::sessions::Interaction;
 
 const TOKEN_DURATION_SECONDS: i32 = 36000;
 const STS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -46,6 +47,7 @@ impl Leapp {
         &self,
         session: &Session,
         keep_token: bool,
+        interaction: Interaction,
     ) -> Result<Issued> {
         let secrets = &self.config.secrets;
         let token_key = token_key(session.id);
@@ -78,6 +80,7 @@ impl Leapp {
         };
         // No lock is held here: the prompter may wait for the user.
         let token_code = match mfa {
+            Some(_) if interaction == Interaction::Never => return Err(Error::MfaNeeded),
             Some(serial) => {
                 // After `shutdown` began, no question: the app is closing.
                 if self.state.lock().unwrap().closing {

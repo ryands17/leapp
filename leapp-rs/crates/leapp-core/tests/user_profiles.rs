@@ -2,7 +2,9 @@ mod common;
 
 use std::time::Duration;
 
-use common::Harness;
+use std::sync::Arc;
+
+use common::{FlakyStore, Harness};
 use leapp_core::{Error, SecretStore, SessionStatus};
 
 const MINE: &str = "[default]\naws_access_key_id = AKIAUSER\naws_secret_access_key = usersecret\n";
@@ -290,6 +292,83 @@ async fn shutdown_cleans_all_active_sessions() {
     let ws = h.leapp.workspace();
     assert_eq!(ws.session(a).unwrap().status, SessionStatus::Inactive);
     assert_eq!(ws.session(b).unwrap().status, SessionStatus::Inactive);
+}
+
+const THREE_USERS: &str = "[p1]\naws_access_key_id = AKIA1\naws_secret_access_key = one\n\n\
+[p2]\naws_access_key_id = AKIA2\naws_secret_access_key = two\n\n\
+[p3]\naws_access_key_id = AKIA3\naws_secret_access_key = three\n";
+
+/// Three sessions on three profiles that each held a user section. Returns the session ids.
+async fn three_active_user_profiles(h: &Harness) -> [leapp_core::SessionId; 3] {
+    h.write_credentials(THREE_USERS);
+    h.prompter.answer(true);
+    let mut ids = Vec::new();
+    for n in 1..=3 {
+        let id = h
+            .leapp
+            .create_iam_user(h.iam_user(&format!("s{n}"), &format!("p{n}")))
+            .unwrap();
+        h.leapp.start(id).await.unwrap();
+        ids.push(id);
+    }
+    [ids[0], ids[1], ids[2]]
+}
+
+/// The user section of `profile` in the credentials file (its header and two key lines).
+fn section_of(text: &str, profile: &str) -> Option<String> {
+    let start = text.find(&format!("[{profile}]"))?;
+    Some(text[start..].lines().take(3).collect::<Vec<_>>().join("\n"))
+}
+
+#[tokio::test]
+async fn shutdown_cleans_other_profiles_when_one_fails() {
+    let h = Harness::new().await;
+    let ids = three_active_user_profiles(&h).await;
+    h.secrets.delete("aws-profile-backup-p2").unwrap();
+
+    let result = h.leapp.shutdown().await;
+
+    assert!(
+        matches!(&result, Err(Error::BackupMissing(p)) if p == "p2"),
+        "{result:?}"
+    );
+    let text = h.credentials_text().unwrap();
+    assert!(text.contains("AKIA1") && text.contains("AKIA3"), "{text}");
+    assert!(!text.contains("[p2]"), "our section of p2 is gone: {text}");
+    let ws = h.leapp.workspace();
+    for id in ids {
+        assert_eq!(ws.session(id).unwrap().status, SessionStatus::Inactive);
+    }
+}
+
+/// A profile whose backup the keychain refuses to read must not keep the other profiles
+/// from their cleanup. Its own section stays in the file, and its entry stays managed, so the
+/// next startup retries it.
+#[tokio::test]
+async fn shutdown_cleans_other_profiles_when_a_backup_read_fails() {
+    let store = Arc::new(FlakyStore::default());
+    let h = Harness::with_store(store.clone()).await;
+    let ids = three_active_user_profiles(&h).await;
+    store.fail_get("aws-profile-backup-p2");
+
+    let result = h.leapp.shutdown().await;
+
+    assert!(matches!(&result, Err(Error::Secret(_))), "{result:?}");
+    let text = h.credentials_text().unwrap();
+    assert_eq!(
+        section_of(&text, "p1").as_deref(),
+        section_of(THREE_USERS, "p1").as_deref()
+    );
+    assert_eq!(
+        section_of(&text, "p3").as_deref(),
+        section_of(THREE_USERS, "p3").as_deref()
+    );
+    let ws = h.leapp.workspace();
+    assert_eq!(ws.session(ids[0]).unwrap().status, SessionStatus::Inactive);
+    assert_eq!(ws.session(ids[2]).unwrap().status, SessionStatus::Inactive);
+    assert!(ws.managed_profiles.contains_key("p2"));
+    assert!(!ws.managed_profiles.contains_key("p1"));
+    assert!(!ws.managed_profiles.contains_key("p3"));
 }
 
 #[tokio::test]

@@ -12,6 +12,7 @@ use crate::error::{Error, Result};
 use crate::model::{
     DEFAULT_PROFILE, IntegrationId, Session, SessionId, SessionKind, SessionStatus, Workspace,
 };
+use crate::sessions::Interaction;
 use crate::{Leapp, profile_id_for, store};
 
 /// A role that the portal gives.
@@ -75,6 +76,32 @@ impl Leapp {
         id: IntegrationId,
         on_progress: &(dyn Fn(SyncProgress) + Send + Sync),
     ) -> Result<SyncReport> {
+        let result = self.sync_one(id, on_progress).await;
+        let alias = self
+            .state
+            .lock()
+            .unwrap()
+            .ws
+            .integration(id)
+            .map_or_else(|| "?".to_string(), |i| i.alias.clone());
+        match &result {
+            Ok(r) => tracing::info!(
+                integration = %alias,
+                added = r.added,
+                removed = r.removed,
+                kept_back = r.kept_back,
+                "sync finished"
+            ),
+            Err(e) => tracing::warn!(integration = %alias, error = %e, "sync failed"),
+        }
+        result
+    }
+
+    async fn sync_one(
+        &self,
+        id: IntegrationId,
+        on_progress: &(dyn Fn(SyncProgress) + Send + Sync),
+    ) -> Result<SyncReport> {
         // A portal edit or a logout after this point makes the fetch below stale: the save
         // then changes nothing (F45-D4).
         let generation = login_generation(&self.state.lock().unwrap(), id);
@@ -91,7 +118,7 @@ impl Leapp {
         let throttle = Throttle::new(SSO_MAX_TPS, SSO_THROTTLE_WINDOW);
         let mut logged_in_again = false;
         let candidates = loop {
-            let token = self.sso_token(id).await?;
+            let token = self.sso_token(id, Interaction::Ask).await?;
             match fetch(&client, &token, id, &throttle, on_progress).await? {
                 Listed::Items(candidates) => break candidates,
                 Listed::Unauthorized(e) if logged_in_again => return Err(e),

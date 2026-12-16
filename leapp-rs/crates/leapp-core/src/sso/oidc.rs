@@ -13,6 +13,7 @@ use super::{SSO_TIMEOUT, bump_login_generation, login_generation, token_is_usabl
 use crate::config::DeviceCode;
 use crate::error::{Error, Result, aws_message};
 use crate::model::IntegrationId;
+use crate::sessions::Interaction;
 use crate::{Leapp, State, store};
 
 const CLIENT_NAME: &str = "leapp-rs";
@@ -92,9 +93,17 @@ impl Leapp {
     /// One login at a time for each integration (F45-D12). A request notes the `attempt` of the
     /// slot before it waits for it. If, after the wait, the attempt moved and there is no valid
     /// token, the request returns the failure of that login and does not start a second login.
-    pub(crate) async fn sso_token(&self, id: IntegrationId) -> Result<String> {
+    pub(crate) async fn sso_token(
+        &self,
+        id: IntegrationId,
+        interaction: Interaction,
+    ) -> Result<String> {
         if let Some(token) = self.valid_sso_token(id)? {
             return Ok(token);
+        }
+        // A refresh never logs in, and does not wait for a login that another request runs.
+        if interaction == Interaction::Never {
+            return Err(Error::SsoLoginNeeded(id));
         }
         let slot = self.login_slot(id);
         // `None`: a login runs now, so the attempt moves before this request gets the slot.
@@ -203,7 +212,10 @@ impl Leapp {
         };
         // The dialog shows the code and can open the URL again, so a failed open does not end
         // the login.
-        let _ = self.config.opener.open_url(&code.verification_uri_complete);
+        crate::warn_dropped(
+            "open the browser for the SSO login",
+            self.config.opener.open_url(&code.verification_uri_complete),
+        );
 
         let poll = self.poll_token(
             &client,
@@ -324,7 +336,10 @@ impl Leapp {
         // can.
         if let Err(e) = check_login(&state, id, generation) {
             drop(state);
-            let _ = self.config.secrets.delete(&token_key(id));
+            crate::warn_dropped(
+                "delete the SSO token of a login that ended",
+                self.config.secrets.delete(&token_key(id)),
+            );
             return Err(e);
         }
         let mut next = state.ws.clone();
@@ -338,7 +353,10 @@ impl Leapp {
             // No token without its expiration in the workspace. The keychain delete runs
             // without the `state` lock.
             drop(state);
-            let _ = self.config.secrets.delete(&token_key(id));
+            crate::warn_dropped(
+                "delete the SSO token after a failed save",
+                self.config.secrets.delete(&token_key(id)),
+            );
             return Err(e);
         }
         state.ws = next;

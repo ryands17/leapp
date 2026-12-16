@@ -252,3 +252,23 @@ async fn a_file_without_the_session_column_gets_it_on_load() {
     h.leapp.update_settings(settings).unwrap();
     assert_eq!(h.leapp.workspace().settings.default_region, "eu-west-1");
 }
+
+/// F8: a file from before the color theme existed loads with the `System` theme.
+#[tokio::test]
+async fn f6_workspace_loads_with_system_theme() {
+    let h = Harness::new().await;
+    let path = h.workspace_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text = F0_WORKSPACE.replacen(
+        "\"profiles\": [",
+        "\"settings\": {\"default_region\": \"eu-west-1\", \"visible_columns\": [\"session\"]},\n  \"profiles\": [",
+        1,
+    );
+    std::fs::write(&path, text).unwrap();
+
+    let h = h.reopen();
+    let ws = h.leapp.workspace();
+    assert_eq!(ws.sessions.len(), 1, "the file must load, not move aside");
+    assert_eq!(ws.settings.default_region, "eu-west-1");
+    assert_eq!(ws.settings.color_theme, leapp_core::ColorTheme::System);
+}

@@ -12,6 +12,15 @@ use tokio::sync::oneshot;
 /// A message for the UI. `poll` reads it on the next frame.
 #[derive(Debug)]
 pub enum Msg {
+    /// A click on the menu bar icon's menu.
+    Tray(crate::tray::TrayAction),
+    /// AppKit finished launching a run that began without a window. `poll` opens the window,
+    /// unless the system started the app as a login item: then the window stays closed and the
+    /// app stays in the menu bar until the user opens it.
+    Launched { at_login: bool },
+    /// A read or change of the login item ended (it runs off the UI thread). The error text is
+    /// for the user.
+    LoginItemDone(Result<crate::platform::LoginStatus, String>),
     /// The workspace changed. Read it again.
     Refreshed,
     /// An operation failed. The text is for the user.

@@ -1,7 +1,11 @@
 //! The Leapp RS desktop UI: state, view and the bridge to `leapp-core`.
 
 mod bridge;
+pub mod logging;
+pub mod notify;
+pub mod platform;
 mod refresh;
+pub mod tray;
 mod views;
 
 use std::collections::{HashSet, VecDeque};
@@ -18,7 +22,9 @@ use rune_kit::{Kit, root};
 use tokio::sync::oneshot;
 
 pub use bridge::{Bridge, Msg, UiPrompter};
+use platform::Platform;
 pub use refresh::spawn_refresh_loop;
+use tray::TrayAction;
 pub use views::chained_dialog::ChainedForm;
 pub use views::create_dialog::{CreateForm, FormMode};
 
@@ -88,6 +94,8 @@ pub struct Ui {
     leapp: Arc<Leapp>,
     rt: tokio::runtime::Handle,
     bridge: Bridge,
+    /// The window and the menu bar icon.
+    platform: Platform,
     ws: Workspace,
     error: Option<String>,
     /// The clock of `poll` when the toast first showed. `None` until the next `poll`.
@@ -142,17 +150,26 @@ pub struct Ui {
     syncing: HashSet<IntegrationId>,
     /// The line of the status bar.
     status: views::status_bar::StatusLine,
-    /// The background refresh loop. `on_close` stops it.
+    /// The background refresh loop. `on_quit` stops it.
     refresh_loop: Option<tokio::task::AbortHandle>,
+    /// True after `on_quit` ran the cleanup.
+    shut_down: bool,
 }
 
 impl Ui {
-    pub fn new(leapp: Arc<Leapp>, rt: tokio::runtime::Handle, bridge: Bridge) -> Ui {
+    pub fn new(
+        leapp: Arc<Leapp>,
+        rt: tokio::runtime::Handle,
+        bridge: Bridge,
+        platform: Platform,
+    ) -> Ui {
         let ws = leapp.workspace();
+        platform.tray.set_menu(&tray::build_menu(&ws));
         Ui {
             leapp,
             rt,
             bridge,
+            platform,
             ws,
             error: None,
             error_since: None,
@@ -180,6 +197,7 @@ impl Ui {
             syncing: HashSet::new(),
             status: Default::default(),
             refresh_loop: None,
+            shut_down: false,
         }
     }
 
@@ -365,6 +383,11 @@ impl Ui {
         }
     }
 
+    /// True while a read or change of the login item runs off the UI thread.
+    pub fn login_item_busy(&self) -> bool {
+        self.settings.login_busy()
+    }
+
     /// How many questions wait for an answer, the open one included.
     pub fn pending_question_count(&self) -> usize {
         self.questions.len()
@@ -435,6 +458,7 @@ impl Ui {
 
     /// Shows `message` in the error toast. The toast hides after [`TOAST_SECONDS`].
     pub(crate) fn show_error(&mut self, message: String) {
+        tracing::warn!(error = %message, "error shown in the toast");
         self.error = Some(message);
         self.error_since = None;
     }
@@ -455,6 +479,8 @@ impl Ui {
             SessionStatus::Inactive => {
                 self.starting.insert(id);
                 self.mark_starting();
+                // The menu shows the session as pending (disabled) until the start ends.
+                self.platform.tray.set_menu(&tray::build_menu(&self.ws));
                 let leapp = self.leapp.clone();
                 let bridge = self.bridge.clone();
                 let task = self.rt.spawn(async move { leapp.start(id).await });
@@ -545,9 +571,18 @@ impl Ui {
         }
     }
 
+    /// A question needs an answer: show the window if it is hidden (a tray click can start it).
+    fn show_window_for_question(&self) {
+        if !self.platform.window.is_visible() {
+            self.platform.window.show();
+        }
+    }
+
     fn refresh(&mut self) {
         self.ws = self.leapp.workspace();
+        // Mark the starting sessions first: the menu must show them as pending too.
         self.mark_starting();
+        self.platform.tray.set_menu(&tray::build_menu(&self.ws));
         // A deleted integration shows all sessions again.
         if let Some(Nav::Integration(id)) = self.filter.nav(&self.ws)
             && self.ws.integration(id).is_none()
@@ -562,7 +597,12 @@ impl Ui {
 }
 
 pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
-    let k = Kit::neutral(cx.system_dark());
+    let dark = match s.ws.settings.color_theme {
+        leapp_core::ColorTheme::System => cx.system_dark(),
+        leapp_core::ColorTheme::Light => false,
+        leapp_core::ColorTheme::Dark => true,
+    };
+    let k = Kit::neutral(dark);
     let mut layer = Vec::new();
     let main = views::main_window::view(s, &k, &mut layer);
     views::type_chooser::build(s, &k, &mut layer);
@@ -602,19 +642,42 @@ pub fn poll(s: &mut Ui, t: f64, tx: &mut Tx) -> bool {
     for m in s.bridge.drain() {
         changed = true;
         match m {
+            Msg::Tray(action) => match action {
+                TrayAction::Open => s.platform.window.show(),
+                TrayAction::Settings => {
+                    s.platform.window.show();
+                    views::settings_dialog::open(s);
+                }
+                TrayAction::Quit => {
+                    on_quit(s, tx);
+                    tx.quit();
+                }
+                TrayAction::Session(id) => {
+                    // The menu can be older than core: read the workspace again, so a gone
+                    // session is ignored (`toggle` also ignores a pending one).
+                    s.refresh();
+                    s.toggle(id);
+                }
+            },
+            Msg::Launched { at_login: true } => s.platform.window.start_closed(),
+            Msg::Launched { at_login: false } => s.platform.window.show(),
+            Msg::LoginItemDone(result) => views::settings_dialog::login_item_done(s, result),
             Msg::Refreshed => s.refresh(),
             Msg::Failed(message) => {
                 s.show_error(message);
                 s.refresh();
             }
             Msg::ConfirmOverwrite { profile, reply } => {
+                s.show_window_for_question();
                 s.questions
                     .push_back(Question::Overwrite { profile, reply });
             }
             Msg::AskMfa { session, reply } => {
+                s.show_window_for_question();
                 s.questions.push_back(Question::Mfa { session, reply });
             }
             Msg::DeviceCode { token, code, reply } => {
+                s.show_window_for_question();
                 s.questions
                     .push_back(Question::DeviceCode { token, code, reply });
             }
@@ -726,6 +789,10 @@ fn arm(since: &mut Option<f64>, armed: &mut bool, t: f64, tx: &mut Tx) -> bool {
 /// Gives the bridge the waker of the UI thread.
 pub fn setup(s: &mut Ui, waker: Waker) {
     s.bridge.set_waker(waker);
+    // The icon needs the UI thread with the event loop running. Give it the menu again, as the
+    // first one came before the icon.
+    s.platform.tray.start();
+    s.platform.tray.set_menu(&tray::build_menu(&s.ws));
 }
 
 /// What `spec().init` builds the [`Ui`] from.
@@ -734,6 +801,7 @@ struct Context {
     rt: tokio::runtime::Handle,
     bridge: Bridge,
     refresh_loop: tokio::task::AbortHandle,
+    platform: Platform,
 }
 
 static CONTEXT: OnceLock<Context> = OnceLock::new();
@@ -746,6 +814,7 @@ pub fn install(
     rt: tokio::runtime::Handle,
     bridge: Bridge,
     refresh_loop: tokio::task::AbortHandle,
+    platform: Platform,
 ) -> bool {
     CONTEXT
         .set(Context {
@@ -753,6 +822,7 @@ pub fn install(
             rt,
             bridge,
             refresh_loop,
+            platform,
         })
         .is_ok()
 }
@@ -761,7 +831,12 @@ fn init() -> Ui {
     let c = CONTEXT
         .get()
         .expect("call leapp_app::install before rune::run");
-    let mut ui = Ui::new(c.leapp.clone(), c.rt.clone(), c.bridge.clone());
+    let mut ui = Ui::new(
+        c.leapp.clone(),
+        c.rt.clone(),
+        c.bridge.clone(),
+        c.platform.clone(),
+    );
     ui.set_refresh_loop(c.refresh_loop.clone());
     ui
 }
@@ -781,6 +856,7 @@ const SCENES: &[Scene] = &[
         views::create_dialog::open_with_profile_list,
     ),
     ("settings-profiles", settings_profiles),
+    ("settings-about", settings_about),
     ("chained-dialog", chained_dialog),
     ("choose-type", views::type_chooser::open),
     ("integration-dialog", views::integration_dialog::open),
@@ -895,6 +971,11 @@ fn settings_profiles(s: &mut Ui) {
     views::settings_dialog::open_profiles(s);
 }
 
+/// The Settings dialog on the About tab.
+fn settings_about(s: &mut Ui) {
+    views::settings_dialog::open_about(s);
+}
+
 /// The chained form on top of one IAM User, which it can use as the assumer session.
 fn chained_dialog(s: &mut Ui) {
     one_session(s);
@@ -982,10 +1063,24 @@ fn segments(s: &mut Ui) {
     s.set_filter(us_east);
 }
 
-/// Runs when the window closes, and on Cmd+Q and the Dock quit (Rune calls `on_close` for all
-/// three). Cleans up the managed profiles, then quits. The UI thread waits for the cleanup: it is
-/// local file and keychain work.
-pub fn on_close(s: &mut Ui, tx: &mut Tx) {
+/// Runs when the window closes. The app keeps running in the menu bar: it only hides the window
+/// and the Dock icon. Sessions and the refresh loop stay.
+pub fn on_close(s: &mut Ui, _tx: &mut Tx) {
+    s.platform.window.hide();
+}
+
+/// Runs when the app quits (Cmd+Q, the Dock quit, the tray Quit). Cleans up the managed
+/// profiles. The UI thread waits for the cleanup: it is local file and keychain work.
+pub fn on_quit(s: &mut Ui, _tx: &mut Tx) {
+    // The tray Quit runs this, then `tx.quit()` makes Rune run it again: clean up one time.
+    if s.shut_down {
+        return;
+    }
+    s.shut_down = true;
+    // The window goes first: the user sees the app end at once, and the cleanup (the keychain
+    // can ask a question) runs without a window that looks frozen.
+    s.platform.window.hide();
+    tracing::info!("quit: cleaning up the managed profiles");
     // No refresh tick after the quit.
     if let Some(refresh_loop) = s.refresh_loop.take() {
         refresh_loop.abort();
@@ -999,10 +1094,12 @@ pub fn on_close(s: &mut Ui, tx: &mut Tx) {
     s.question_armed = false;
     s.mfa_code = empty_mfa_code();
     let leapp = s.leapp.clone();
-    if let Err(e) = s.rt.block_on(async move { leapp.shutdown().await }) {
-        eprintln!("leapp-app: shutdown failed: {e}");
+    match s.rt.block_on(async move { leapp.shutdown().await }) {
+        Ok(()) => tracing::info!("quit: cleanup done"),
+        Err(e) => tracing::error!(error = %e, "quit: cleanup failed"),
     }
-    tx.quit();
+    // Rune ends the process after this function: write the last lines now.
+    logging::flush();
 }
 
 /// The window-level key handler: it hears a key when nothing has focus, or when the focused

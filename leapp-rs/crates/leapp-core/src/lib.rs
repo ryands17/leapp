@@ -31,11 +31,13 @@ pub use config::{
 pub use error::{Error, Field, Result};
 pub use filter::{Nav, Provider, SessionFilter};
 pub use model::{
-    Column, IamRoleChainedUpdate, IamUserUpdate, Integration, IntegrationId, IntegrationUpdate,
-    ManagedProfile, NamedProfile, NewIamRoleChained, NewIamUser, NewIntegration, Segment, Session,
-    SessionId, SessionKind, SessionStatus, Settings, Workspace,
+    ColorTheme, Column, IamRoleChainedUpdate, IamUserUpdate, Integration, IntegrationId,
+    IntegrationUpdate, ManagedProfile, NamedProfile, NewIamRoleChained, NewIamUser, NewIntegration,
+    Segment, Session, SessionId, SessionKind, SessionStatus, Settings, Workspace,
 };
-pub use refresh::{REFRESH_TICK, RefreshFailure, RefreshReport, SESSION_DURATION};
+pub use refresh::{
+    ExpiredLogin, REFRESH_TICK, RefreshFailure, RefreshReport, SESSION_DURATION, StopReason,
+};
 pub use secrets::{KeychainStore, MemoryStore, SecretStore};
 pub use segments::SaveSegment;
 pub use sessions::{ASSUME_ROLE_DURATION, DEFAULT_ROLE_SESSION_NAME, TOKEN_REUSE_MARGIN};
@@ -82,6 +84,9 @@ struct State {
     /// Bumped by each change that makes a login in flight invalid (missing = 0). A login notes
     /// it at its start and keeps its token only if it is unchanged (F45-D4).
     login_generation: HashMap<IntegrationId, u64>,
+    /// The token expiration of each integration for which `refresh_tick` already listed an
+    /// expired login. In memory only: a restart may list a login again.
+    reported_expiry: HashMap<IntegrationId, jiff::Timestamp>,
 }
 
 impl Leapp {
@@ -98,6 +103,7 @@ impl Leapp {
                 key_generation: HashMap::new(),
                 editing: HashSet::new(),
                 login_generation: HashMap::new(),
+                reported_expiry: HashMap::new(),
             }),
             token_lock: Mutex::new(()),
             logins: Mutex::new(HashMap::new()),
@@ -118,6 +124,11 @@ impl Leapp {
     /// dialog).
     pub fn open_url(&self, url: &str) -> Result<()> {
         self.config.opener.open_url(url)
+    }
+
+    /// Opens the folder `path` in the file manager. It fails if `path` is not a folder.
+    pub fn open_dir(&self, path: &std::path::Path) -> Result<()> {
+        self.config.opener.open_dir(path)
     }
 
     /// Saves the settings. The default region must be one of `regions::REGIONS`.
@@ -163,6 +174,22 @@ impl Leapp {
         store::save(&self.workspace_path, &next)?;
         state.ws = next;
         Ok(())
+    }
+
+    /// Sets the color theme. Only this field changes; the change and the save happen under one
+    /// `state` lock, so it cannot overwrite another setting.
+    pub fn set_color_theme(&self, theme: ColorTheme) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.ws.clone();
+        next.settings.color_theme = theme;
+        store::save(&self.workspace_path, &next)?;
+        state.ws = next;
+        Ok(())
+    }
+
+    /// The folder of the app files (`~/.leapp-rs` in the real app).
+    pub fn data_dir(&self) -> &std::path::Path {
+        &self.config.data_dir
     }
 
     pub fn create_iam_user(&self, req: NewIamUser) -> Result<SessionId> {
@@ -214,8 +241,14 @@ impl Leapp {
             Ok(())
         })();
         if let Err(e) = result {
-            let _ = secrets.delete(&key_id_key);
-            let _ = secrets.delete(&secret_key);
+            warn_dropped(
+                "delete the key id of a failed create",
+                secrets.delete(&key_id_key),
+            );
+            warn_dropped(
+                "delete the secret key of a failed create",
+                secrets.delete(&secret_key),
+            );
             return Err(e);
         }
         Ok(id)
@@ -305,4 +338,13 @@ fn required(field: Field, value: &str) -> Result<&str> {
         });
     }
     Ok(value)
+}
+
+/// Logs an error that the caller drops on purpose (a cleanup step after the main error, a delete
+/// of a backup after the save): the main result is right, but the user can need to know. The
+/// error text holds no secret.
+pub(crate) fn warn_dropped<T>(what: &str, result: Result<T>) {
+    if let Err(e) = result {
+        tracing::warn!(error = %e, "dropped an error while trying to {what}");
+    }
 }

@@ -6,6 +6,7 @@ use crate::Leapp;
 use crate::aws_files::SectionBody;
 use crate::error::{Error, Result};
 use crate::model::{Session, SessionKind};
+use crate::sessions::Interaction;
 use crate::sso::{RoleCall, RoleKeys, role_credentials};
 
 impl Leapp {
@@ -16,7 +17,11 @@ impl Leapp {
     /// If AWS refuses the token (`UnauthorizedException`), the token is forgotten, the
     /// integration logs in again one time and the call is sent again; a second refusal is
     /// returned. Other errors do not log in again (F45-D9).
-    pub(crate) async fn sso_role_credentials(&self, session: &Session) -> Result<Issued> {
+    pub(crate) async fn sso_role_credentials(
+        &self,
+        session: &Session,
+        interaction: Interaction,
+    ) -> Result<Issued> {
         let SessionKind::SsoRole {
             account_id,
             role_name,
@@ -38,7 +43,7 @@ impl Leapp {
         let client = self.portal_client(&portal_region);
         let mut logged_in_again = false;
         let keys = loop {
-            let token = self.sso_token(*integration_id).await?;
+            let token = self.sso_token(*integration_id, interaction).await?;
             // After `shutdown` began, no new call to AWS.
             if self.state.lock().unwrap().closing {
                 return Err(Error::Closing);
@@ -48,6 +53,10 @@ impl Leapp {
                 RoleCall::Unauthorized(e) if logged_in_again => return Err(e),
                 RoleCall::Unauthorized(_) => {
                     self.forget_sso_token(*integration_id, &token)?;
+                    // A refresh never logs in: the user logs in on the next start.
+                    if interaction == Interaction::Never {
+                        return Err(Error::SsoLoginNeeded(*integration_id));
+                    }
                     logged_in_again = true;
                 }
             }

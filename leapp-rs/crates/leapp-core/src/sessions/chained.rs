@@ -3,6 +3,7 @@
 
 use uuid::Uuid;
 
+use super::Interaction;
 use super::edit::{Editing, changed_meanwhile};
 use super::iam_user::{Issued, expiration_of, session_region};
 use super::{parent_editing_error, pending_error, pending_on, profile_name};
@@ -156,6 +157,7 @@ impl Leapp {
         &self,
         session: &Session,
         seen: &mut Vec<SessionId>,
+        interaction: Interaction,
     ) -> Result<Issued> {
         if seen.contains(&session.id) {
             // `start` and `refresh_session` find a loop before they call this; this check makes
@@ -184,10 +186,14 @@ impl Leapp {
             // A parent's new token is kept by `save_parent_token` below, under the key
             // generation check; only the session's own start keeps it at once.
             SessionKind::IamUser { .. } => {
-                return self.iam_user_credentials(session, own_start).await;
+                return self
+                    .iam_user_credentials(session, own_start, interaction)
+                    .await;
             }
             // No cache (F45-D6): each call gets new role credentials.
-            SessionKind::SsoRole { .. } => return self.sso_role_credentials(session).await,
+            SessionKind::SsoRole { .. } => {
+                return self.sso_role_credentials(session, interaction).await;
+            }
         };
 
         // The key generation is taken with the parent, before its keys are read (F23-R7).
@@ -202,7 +208,7 @@ impl Leapp {
             (parent, generation)
         };
         // No lock is held here: the parent may ask for an MFA code.
-        let parent_issued = Box::pin(self.session_credentials(&parent, seen)).await?;
+        let parent_issued = Box::pin(self.session_credentials(&parent, seen, interaction)).await?;
         // A new parent token is kept on the parent, so that the next chained start and the
         // parent's own start reuse it (F23-R7). A chained parent has no token cache (F23-R8).
         if parent_issued.fresh {
