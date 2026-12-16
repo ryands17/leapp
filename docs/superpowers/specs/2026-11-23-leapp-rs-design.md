@@ -775,8 +775,8 @@ Acceptance tests:
 
 ### F8. Settings, notifications, menu bar, finish
 
-Status: built on branch `f8-menu-bar` (design `docs/superpowers/specs/2026-12-06-leapp-rs-f8-menu-bar-design.md`).
-Not merged yet: the owner checks a real notification at work first. Not built: the proxy (and its
+Status: done, merged on 2026-12-16 (design `docs/superpowers/specs/2026-12-06-leapp-rs-f8-menu-bar-design.md`).
+The owner checked a real SSO notification, a parent stop and the log at quit. Not built: the proxy (and its
 Proxy tab) and the F7 settings (macOS terminal, web console duration, SSM region behaviour).
 
 Scope: settings window (14.8) complete; color theme (system/light/dark, follows the system when

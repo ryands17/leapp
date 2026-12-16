@@ -258,8 +258,6 @@ Open:
 - `Leapp::open` failure writes to stderr only. A Finder launch shows nothing.
 - `Error::Io` has no path, so the toast can omit the file name.
 - AWS error text in the toast can be long and technical.
-- Notifications: the owner has not yet checked a real notification with an SSO session (Wi-Fi off,
-  wait 20 minutes). If none shows, add the badge fallback. Do this before the merge.
 - Tray: a stale click on a `●` item after a refresh stopped the session starts it again. The
   tray has no test that the window stays visible after Cancel of an MFA question, and none for the
   device-code and overwrite "show window" paths. The integration submenu sorts by name and does
@@ -276,8 +274,9 @@ Open:
   (not verified). Minors 4 to 12 of `task-5-review.md` stay open.
 - Logs: a bad `LEAPP_RS_LOG` text falls back to the default without a message. `stop()` has a
   small time-of-check race on `was_active` (the log line only). A session skipped at startup keeps
-  its Active status. In the log test, a stop on a parent leaves the parent Active while its child
-  stops: investigate (it existed before F8).
+  its Active status. In the log test, a stop on a parent first leaves the parent Active while its
+  child stops (the test stops the child first). The owner stopped a parent first in the real app
+  and it worked, so this is likely test timing.
 - Dev bundle: `security import -P` puts the random password of the PKCS12 file in the argument
   list for a short time. `codesign` may ask for key access (no key partition list is set).
 
